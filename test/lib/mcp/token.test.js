@@ -837,6 +837,95 @@ describe('handleToken', () => {
 		}
 	});
 
+	describe('additional protected resources', () => {
+		const APP = 'https://app.example.com/app';
+		const appConfig = (clientIds = ['public-1']) => ({
+			...mcpConfig,
+			additionalResources: [{ resource: APP, clientIds }],
+		});
+
+		it('issues an access token whose aud is the additional resource a listed client authorized', async () => {
+			seedCode('app-code', { resource: APP });
+			const res = await handleToken({ headers: {} }, codeGrantBody('app-code', { resource: APP }), appConfig());
+			assert.equal(res.status, 200, JSON.stringify(res.body));
+			const claims = verifyAccessToken(res.body.access_token, keypair.publicKey, { audience: APP, issuer: ISSUER });
+			assert.equal(claims.aud, APP);
+		});
+
+		it('refuses a code for a client the resource no longer lists, without consuming it', async () => {
+			seedCode('app-delisted', { resource: APP });
+			const res = await handleToken({ headers: {} }, codeGrantBody('app-delisted'), appConfig(['someone-else']));
+			assert.equal(res.status, 400);
+			assert.equal(res.body.error, 'invalid_grant');
+			assert.ok(codes.has('app-delisted'));
+		});
+
+		it('refuses a code whose resource is no longer configured, without consuming it', async () => {
+			for (const [code, stored] of [
+				['gone-app', APP],
+				['gone-default', 'https://old.example.com/mcp'],
+			]) {
+				seedCode(code, { resource: stored });
+				const res = await handleToken({ headers: {} }, codeGrantBody(code), mcpConfig);
+				assert.equal(res.status, 400);
+				assert.equal(res.body.error, 'invalid_grant');
+				assert.ok(codes.has(code));
+			}
+		});
+
+		it('refuses to mix resources on code exchange', async () => {
+			seedCode('mix-app', { resource: APP });
+			seedCode('mix-default');
+			for (const [code, resource] of [
+				['mix-app', RESOURCE],
+				['mix-default', APP],
+				['mix-app', [APP, RESOURCE]],
+			]) {
+				const res = await handleToken({ headers: {} }, codeGrantBody(code, { resource }), appConfig());
+				assert.equal(res.body.error, 'invalid_target');
+				assert.ok(codes.has(code));
+			}
+		});
+
+		it('rotates a family bound to an additional resource and keeps it bound', async () => {
+			const token = seedFamily('app-fam', { resource: APP });
+			const res = await handleToken({ headers: {} }, refreshGrantBody(token, { resource: APP }), appConfig());
+			assert.equal(res.status, 200, JSON.stringify(res.body));
+			verifyAccessToken(res.body.access_token, keypair.publicKey, { audience: APP, issuer: ISSUER });
+			const mixed = await handleToken(
+				{ headers: {} },
+				refreshGrantBody(res.body.refresh_token, { resource: RESOURCE }),
+				appConfig()
+			);
+			assert.equal(mixed.body.error, 'invalid_target');
+		});
+
+		it('refuses to refresh for a delisted client or a removed resource, without rotating', async () => {
+			for (const [label, config] of [
+				['delisted', appConfig(['someone-else'])],
+				['removed', mcpConfig],
+			]) {
+				const token = seedFamily(label, { resource: APP });
+				const familyId = `${FAMILY_ID_PREFIX}${label}`;
+				const hashBefore = families.get(familyId).current_token_hash;
+				const res = await handleToken({ headers: {} }, refreshGrantBody(token), config);
+				assert.equal(res.status, 400);
+				assert.equal(res.body.error, 'invalid_grant');
+				assert.equal(families.get(familyId).current_token_hash, hashBefore);
+				assert.equal(families.get(familyId).revoked, false);
+				const retry = await handleToken({ headers: {} }, refreshGrantBody(token), appConfig());
+				assert.equal(retry.status, 200, 'the family works again once its client is listed');
+			}
+		});
+
+		it('leaves the default resource open to every client', async () => {
+			seedCode('default-open');
+			const res = await handleToken({ headers: {} }, codeGrantBody('default-open'), appConfig(['someone-else']));
+			assert.equal(res.status, 200);
+			verifyAccessToken(res.body.access_token, keypair.publicKey, { audience: RESOURCE, issuer: ISSUER });
+		});
+	});
+
 	it('detects replay of a superseded refresh token and revokes the family', async () => {
 		const oldToken = seedFamily('fam-1');
 		const rotated = await handleToken(
@@ -1471,6 +1560,16 @@ describe('handleToken — client_credentials grant (#162)', () => {
 		const bad = await handleToken({ headers: {} }, grantBody({ resource: `${RESOURCE}/sub` }), ccConfig);
 		assert.equal(bad.status, 400);
 		assert.equal(bad.body.error, 'invalid_target');
+	});
+
+	it('refuses an additional resource as the target', async () => {
+		const APP = 'https://app.example.com/app';
+		const res = await handleToken({ headers: {} }, grantBody({ resource: APP }), {
+			...ccConfig,
+			additionalResources: [{ resource: APP, clientIds: [AGENT_CLIENT_ID] }],
+		});
+		assert.equal(res.status, 400);
+		assert.equal(res.body.error, 'invalid_target');
 	});
 
 	it('does not burn the jti on a resource mismatch — the same assertion retries successfully', async () => {

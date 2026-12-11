@@ -51,6 +51,7 @@ import {
 } from './refreshTokenStore.ts';
 import { signAccessToken } from './tokenIssuer.ts';
 import { resolveIssuer, resolveResource, tokenEndpointUrl } from './wellKnown.ts';
+import { findProtectedResource, grantResourceAdmitsClient } from './protectedResources.ts';
 
 const DEFAULT_ACCESS_TOKEN_TTL = 3600; // 1 hour
 const DEFAULT_REFRESH_TOKEN_TTL = 2592000; // 30 days
@@ -373,7 +374,10 @@ function requestedResources(body: any): unknown[] {
 	return Array.isArray(value) ? value : [value];
 }
 
-/** Check parsed values only on grants with a recorded resource. */
+/**
+ * Check parsed values only on grants with a recorded resource: each must be that resource, and it
+ * must still be configured.
+ */
 function hasUnauthorizedResource(
 	body: any,
 	authorizedResource: string | undefined,
@@ -382,9 +386,11 @@ function hasUnauthorizedResource(
 ): boolean {
 	const resources = requestedResources(body);
 	if (resources.length === 0 || typeof authorizedResource !== 'string') return false;
-	const configuredResource = resolveResource(request as any, mcpConfig);
-	return resources.some((resource) => resource !== authorizedResource || resource !== configuredResource);
+	if (!findProtectedResource(authorizedResource, request as any, mcpConfig)) return true;
+	return resources.some((resource) => resource !== authorizedResource);
 }
+
+const RESOURCE_NOT_PERMITTED = "The grant's resource is no longer available to this client; reauthorize";
 
 /** The client's identity from an assertion's unverified `sub`, when no client_id was sent (RFC 7521 §4.2). */
 function unverifiedAssertionSubject(assertion: string): string | undefined {
@@ -808,6 +814,9 @@ async function handleAuthorizationCodeGrant(
 	if (hasUnauthorizedResource(body, record.resource, request, mcpConfig)) {
 		return errorResponse(400, 'invalid_target', 'resource does not match the authorized MCP resource');
 	}
+	if (!grantResourceAdmitsClient(record.resource, client.client_id, request as any, mcpConfig)) {
+		return errorResponse(400, 'invalid_grant', RESOURCE_NOT_PERMITTED);
+	}
 
 	// Strict single-use consume: if the delete fails, the code might still be
 	// replayable, so refuse to issue rather than risk a double-spend.
@@ -959,6 +968,9 @@ async function handleRefreshTokenGrant(
 	}
 	if (hasUnauthorizedResource(body, family.resource, request, mcpConfig)) {
 		return errorResponse(400, 'invalid_target', 'resource does not match the authorized MCP resource');
+	}
+	if (!grantResourceAdmitsClient(family.resource, client.client_id, request as any, mcpConfig)) {
+		return errorResponse(400, 'invalid_grant', RESOURCE_NOT_PERMITTED);
 	}
 
 	// Sign the access token BEFORE committing the rotation. If key fetch or

@@ -423,6 +423,45 @@ describe('handleAuthorize', () => {
 			assert.equal(params.error, 'invalid_target');
 		});
 
+		describe('additional protected resources', () => {
+			const APP = 'https://app.example.com/app';
+			const NATIVE_REDIRECT = 'https://app.example.com/app/oauth/callback';
+			const appConfig = {
+				...validConfig,
+				additionalResources: [{ resource: APP, clientIds: ['native-app'] }],
+				staticClients: [{ clientId: 'native-app', redirectUris: [NATIVE_REDIRECT] }],
+			};
+
+			it('redirects with invalid_target, before any upstream redirect, for a client the resource does not list', async () => {
+				const { entries, harnesses } = newRegistry();
+				const response = await handleAuthorize(
+					makeRequest(),
+					makeTarget({ ...BASE_QUERY, resource: APP }),
+					appConfig,
+					entries
+				);
+				const { params } = parseRedirect(response);
+				assert.equal(params.error, 'invalid_target');
+				assert.match(params.error_description, /not available to this client/);
+				assert.equal(harnesses.github.generatedTokens.length, 0);
+			});
+
+			it('admits a listed static client to its resource, and every client to the default', async () => {
+				for (const query of [
+					{ ...BASE_QUERY, client_id: 'native-app', redirect_uri: NATIVE_REDIRECT, resource: APP },
+					{ ...BASE_QUERY, client_id: 'native-app', redirect_uri: NATIVE_REDIRECT },
+					BASE_QUERY,
+				]) {
+					const { entries, harnesses } = newRegistry();
+					const response = await handleAuthorize(makeRequest(), makeTarget(query), appConfig, entries);
+					assert.equal(response.status, 302);
+					assert.equal(new URL(response.headers.Location).host, 'upstream.example.com');
+					assert.equal(harnesses.github.generatedTokens[0].mcp.resource, query.resource);
+					assert.equal(harnesses.github.generatedTokens[0].mcp.clientId, query.client_id);
+				}
+			});
+		});
+
 		it('redirects with server_error when no upstream provider is configured', async () => {
 			const target = makeTarget(BASE_QUERY);
 			const response = await handleAuthorize(makeRequest(), target, validConfig, {});
@@ -681,6 +720,17 @@ describe('buildInterstitialPage', () => {
 		assert.ok(!html.includes('<script'), 'raw <script tag must not appear in output');
 		assert.ok(!html.includes('<img'), 'raw <img tag must not appear in output');
 		assert.match(html, /&lt;script/);
+	});
+
+	it('names the resource the client gets access to, escaped', () => {
+		const html = buildInterstitialPage(
+			safeClient,
+			'https://example.com/cb',
+			'tok',
+			'/oauth/mcp/confirm',
+			"https://example.com/app'<x>"
+		);
+		assert.match(html, /Access to: <strong>https:\/\/example\.com\/app&#39;&lt;x&gt;<\/strong>/);
 	});
 
 	it('includes the confirm_token in the form', () => {

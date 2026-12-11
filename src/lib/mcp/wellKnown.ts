@@ -28,6 +28,7 @@ import { getRequestHeader } from '../requestHeaders.ts';
 import { dcrEnabled } from './dcr.ts';
 import { MCPKeyStore, resolveEffectiveAlg } from './keyStore.ts';
 import { publicKeyToJwk } from './tokenIssuer.ts';
+import { additionalResources } from './protectedResources.ts';
 
 interface HarperRequest {
 	pathname?: string;
@@ -106,8 +107,8 @@ export function resolveResource(request: HarperRequest, mcpConfig: MCPConfig): s
 }
 
 /**
- * Canonical RFC 9728 §3.1 Protected Resource Metadata URL for the configured
- * resource: `<resource-origin>/.well-known/oauth-protected-resource[/<resource-path>]`.
+ * Canonical RFC 9728 §3.1 Protected Resource Metadata URL for `resource` (default: the
+ * default resource): `<resource-origin>/.well-known/oauth-protected-resource[/<resource-path>]`.
  *
  * This is exactly the URL the PRM handler serves — bare for a resource at the
  * origin root, path-appended when the resource carries a path (e.g. `.../mcp`);
@@ -124,9 +125,13 @@ export function resolveResource(request: HarperRequest, mcpConfig: MCPConfig): s
  * such input; if even the issuer can't be parsed, fall back to the host-less
  * relative path, which is always safe.
  */
-export function protectedResourceMetadataUrl(request: HarperRequest, mcpConfig: MCPConfig): string {
+export function protectedResourceMetadataUrl(
+	request: HarperRequest,
+	mcpConfig: MCPConfig,
+	resource: string = resolveResource(request, mcpConfig)
+): string {
 	try {
-		const { origin, pathname } = new URL(resolveResource(request, mcpConfig));
+		const { origin, pathname } = new URL(resource);
 		const path = pathname && pathname !== '/' ? pathname.replace(/\/+$/, '') : '';
 		return `${origin}${PRM_PATH}${path}`;
 	} catch {
@@ -139,10 +144,13 @@ export function protectedResourceMetadataUrl(request: HarperRequest, mcpConfig: 
 }
 
 /**
- * RFC 9728 Protected Resource Metadata document.
+ * RFC 9728 Protected Resource Metadata document for `resource` (default: the default resource).
  */
-export function buildProtectedResourceMetadata(request: HarperRequest, mcpConfig: MCPConfig): Record<string, unknown> {
-	const resource = resolveResource(request, mcpConfig);
+export function buildProtectedResourceMetadata(
+	request: HarperRequest,
+	mcpConfig: MCPConfig,
+	resource: string = resolveResource(request, mcpConfig)
+): Record<string, unknown> {
 	const issuer = resolveIssuer(request, mcpConfig);
 	// No scopes_supported here by design: SEP-2207 — the protected resource
 	// must not advertise `offline_access` (refresh tokens are not a resource
@@ -236,10 +244,14 @@ export async function buildJWKS(mcpConfig: MCPConfig): Promise<Record<string, un
 
 type WellKnownMatch = {
 	exactPath: string;
-	build: (request: HarperRequest, mcpConfig: MCPConfig) => Record<string, unknown> | Promise<Record<string, unknown>>;
+	build: (
+		request: HarperRequest,
+		mcpConfig: MCPConfig,
+		resource?: string
+	) => Record<string, unknown> | Promise<Record<string, unknown>>;
 	/**
 	 * When true, also serve the RFC 9728 §3.1 path-appended form of this
-	 * document for a resource that carries a path. Only the PRM is
+	 * document for each configured resource that carries a path. Only the PRM is
 	 * resource-scoped this way (the AS-metadata issuer is the origin root here);
 	 * see {@link wellKnownPathMatches}.
 	 */
@@ -253,13 +265,13 @@ const HANDLERS: WellKnownMatch[] = [
 ];
 
 /**
- * The protected resource's path component (e.g. `/mcp` for resource
+ * A protected resource's path component (e.g. `/mcp` for resource
  * `<issuer>/mcp`), or `''` when the resource is at the origin root. Used to
  * serve the RFC 9728 §3.1 path-appended PRM.
  */
-function resourcePathOf(req: HarperRequest, cfg: MCPConfig): string {
+function resourcePathOf(resource: string): string {
 	try {
-		const { pathname } = new URL(resolveResource(req, cfg));
+		const { pathname } = new URL(resource);
 		return pathname && pathname !== '/' ? pathname.replace(/\/+$/, '') : '';
 	} catch {
 		return '';
@@ -277,25 +289,30 @@ function resourcePathOf(req: HarperRequest, cfg: MCPConfig): string {
  * absolute `exactPath + <resource-path>`. MCP clients (e.g. Claude.ai)
  * construct the PRM URL by path-insertion and fetch the appended form rather
  * than the bare host-root one, so without this the discovery loop 404s. Any
- * other sub-path falls through to 404.
+ * other sub-path falls through to 404. Returns the matched resource for a
+ * path-appended PRM (each additional resource has its own), `{}` for the
+ * bare mount, or undefined.
  */
 function wellKnownPathMatches(
 	reqPath: string | undefined,
 	match: WellKnownMatch,
 	req: HarperRequest,
 	cfg: MCPConfig
-): boolean {
-	if (reqPath === '/' || reqPath === match.exactPath) return true;
-	if (!match.resourcePathAware || !reqPath) return false;
-	const resourcePath = resourcePathOf(req, cfg);
-	if (!resourcePath) return false;
+): { resource?: string } | undefined {
+	if (reqPath === '/' || reqPath === match.exactPath) return {};
+	if (!match.resourcePathAware || !reqPath) return undefined;
 	// Normalize a single trailing slash on the request path so a resource
 	// configured with OR without one both match (resourcePath is already
 	// stripped). Exact-after-normalize — NOT prefix matching, which would let
 	// `/mcp-evil` match `/mcp`. The bare-mount `/` case is handled above, and an
-	// empty resourcePath short-circuits, so this can never broaden to serve `/`.
+	// empty resourcePath is skipped, so this can never broaden to serve `/`.
 	const normalized = reqPath.length > 1 && reqPath.endsWith('/') ? reqPath.slice(0, -1) : reqPath;
-	return normalized === resourcePath || normalized === match.exactPath + resourcePath;
+	const resources = [...additionalResources(cfg).map((entry) => entry.resource), resolveResource(req, cfg)];
+	const resource = resources.find((candidate) => {
+		const resourcePath = resourcePathOf(candidate);
+		return resourcePath !== '' && (normalized === resourcePath || normalized === match.exactPath + resourcePath);
+	});
+	return resource === undefined ? undefined : { resource };
 }
 
 /**
@@ -318,9 +335,10 @@ function makeHandler(
 		// Screen the (prefix-matched) request against the mount and, for the PRM,
 		// the RFC 9728 path-appended form; other sub-paths fall through to 404.
 		const reqPath = req.pathname ?? req.url;
-		if (!wellKnownPathMatches(reqPath, match, req, cfg)) return next(req);
+		const matched = wellKnownPathMatches(reqPath, match, req, cfg);
+		if (!matched) return next(req);
 		try {
-			return jsonResponse(await match.build(req, cfg));
+			return jsonResponse(await match.build(req, cfg, matched.resource));
 		} catch (error) {
 			logger?.error?.(
 				`MCP well-known handler ${match.exactPath} failed:`,

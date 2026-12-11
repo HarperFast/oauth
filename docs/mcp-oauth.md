@@ -225,7 +225,9 @@ discovery tools can fetch them cross-origin. When `mcp.resource` carries a path
 (e.g. `https://host/mcp`), the Protected Resource Metadata document is **also**
 served at the RFC 9728 path-appended location `/.well-known/oauth-protected-resource/mcp`
 (the well-known segment sits between the origin and the resource path), which is the
-form the `WWW-Authenticate` challenge advertises.
+form the `WWW-Authenticate` challenge advertises. Each of
+[`mcp.additionalResources`](#additional-protected-resources-and-first-party-clients) gets its own
+document the same way (`/.well-known/oauth-protected-resource/app` for `https://host/app`).
 
 ### Authorization server
 
@@ -248,8 +250,8 @@ JWKS rather than assuming a fixed key id. Claims:
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `iss`       | `mcp.issuer`                                                                                                                                                                                                                                                                                                              |
 | `sub`       | The Harper user the token was issued to (from your `onLogin` mapping). For a login whose claim is not from an authenticated source and matches no existing account, this is the non-resolvable quarantine principal `unverified:<claim>#<random>` — see [Account-Adoption Gate](./configuration.md#account-adoption-gate) |
-| `aud`       | `mcp.resource` (RFC 8707 audience binding)                                                                                                                                                                                                                                                                                |
-| `client_id` | The DCR-issued client identifier                                                                                                                                                                                                                                                                                          |
+| `aud`       | The requested resource: `mcp.resource` or an `mcp.additionalResources` entry (RFC 8707 audience binding)                                                                                                                                                                                                                  |
+| `client_id` | The client's identifier (CIMD URL, DCR-issued id, or static client id)                                                                                                                                                                                                                                                    |
 | `scope`     | Space-separated scope string (omitted when empty)                                                                                                                                                                                                                                                                         |
 | `iat`/`exp` | Issued-at / expiry (`exp` = `iat` + `accessTokenTtl`, default 1 hour)                                                                                                                                                                                                                                                     |
 | `jti`       | Unique token id (used in audit events; safe to log)                                                                                                                                                                                                                                                                       |
@@ -270,6 +272,11 @@ and retired on its next refresh, so its client re-authorizes. If retirement
 cannot be persisted, the request is still rejected, the failure is logged, and
 the family stays live until a later presentation retires or revokes it, or it
 expires. This check runs per family on refresh, with no startup sweep.
+
+A code or refresh family stays bound to the resource it was authorized for. A token request naming
+another resource gets `invalid_target`. One whose resource is no longer configured (an
+`mcp.additionalResources` entry that was removed, or the old value after `mcp.resource` changed) gets
+`invalid_grant` before the code is consumed or the family rotated, so the client reauthorizes.
 
 Families with `p1-` ids from 2.7.x keep their provenance: refresh treats them
 as bound to `none` for CIMD clients, or to the registered method (default
@@ -316,8 +323,8 @@ checks) does one of three things:
   `/oauth/mcp/authorize?` there.
 - **Signed in, refused** by [`onMCPSessionAuthorize`](./lifecycle-hooks.md#onmcpsessionauthorize) — a page
   saying so, with the switch-account link if configured and a Cancel link back to the client.
-- **Signed in** — a consent page for every client (CIMD and registered alike) naming the account, the client
-  and its redirect host, with **Allow** and **Deny**.
+- **Signed in** — a consent page for every client (CIMD and registered alike) naming the account, the client,
+  its redirect host and the resource it gets access to, with **Allow** and **Deny**.
 
 Allow/Deny posts to `/oauth/mcp/confirm`. A code is minted only when the POST carries the page's one-time
 consent token, comes from the issuer's origin (`Origin` header), from the browser that loaded the page
@@ -338,6 +345,88 @@ Constraints:
   unaffected.
 - Turning `sessionLogin` off refuses consent pages already shown.
 
+## Additional protected resources and first-party clients
+
+One authorization server can issue tokens for more than one protected resource. `mcp.resource` stays the
+default resource, open to every client. Each `mcp.additionalResources` entry is another resource with its
+own path, and only the clients it lists can get tokens for it:
+
+```yaml
+'@harperfast/oauth':
+  package: '@harperfast/oauth'
+  mcp:
+    enabled: true
+    issuer: https://my-app.example.com
+    resource: https://my-app.example.com/mcp # the default resource: any client
+    sessionLogin:
+      loginUrl: '/#/sign-in?redirect={returnTo}'
+    additionalResources:
+      - resource: https://my-app.example.com/app
+        clientIds: [my-app-ios]
+    staticClients:
+      - clientId: my-app-ios
+        clientName: My App for iOS
+        redirectUris: [https://my-app.example.com/app/oauth/callback]
+```
+
+A client asks for an additional resource the way it asks for the default one: `resource` on
+`/oauth/mcp/authorize`, and optionally on `/oauth/mcp/token`.
+
+- **Audience.** The access token's `aud` is the requested resource, and its code and refresh family stay
+  bound to it: a token request naming another resource gets `invalid_target`.
+- **Client allowlist.** At `/oauth/mcp/authorize` a client the resource does not list gets an
+  `invalid_target` error redirect, before sign-in or consent. The code exchange and every refresh check
+  again before the code is consumed or the family rotated, and refuse with `invalid_grant` once the client
+  is delisted or the resource removed. The core Bearer validator and `withMCPAuth` check the token's
+  `client_id` on every request, so delisting a client also stops its unexpired access tokens.
+- **`client_credentials`** issues tokens for the default resource only; naming an additional resource gets
+  `invalid_target`.
+- **Paths.** A resource owns its path and the paths below it, segment by segment (`/app` owns `/app/x`,
+  not `/apps`). The [core Bearer validator](#core-bearer-validator-serverregisterbearervalidator) accepts
+  a plugin token on a path only when its `aud` is the resource that owns the path, rejects it with `401`
+  on another resource's path, and abstains everywhere else. Guard custom routes with
+  `withMCPAuth(handler, { resource })`.
+- **Discovery.** Each additional resource has its own Protected Resource Metadata document at the
+  path-appended location (`/.well-known/oauth-protected-resource/app`), and `withMCPAuth`'s challenge
+  for that resource points there.
+- **Hooks and consent.** [`onMCPSessionAuthorize`](./lifecycle-hooks.md#onmcpsessionauthorize) receives
+  `resource` in both phases, the consent page names it, and `onMCPTokenIssued` reports it as `aud`.
+
+The keys are checked at startup while `mcp.enabled` is true, and ignored while it is not. Each `resource`
+must be an absolute http(s) URL with no query, fragment or credentials, written in canonical form (as
+`new URL(resource).href` writes it, because clients must send exactly that string). Its path must be its
+own: not the origin root, and not overlapping `mcp.resource`'s path or another entry's. Origins are not
+compared, because the validator sees only the request path. `clientIds` must name at least one client.
+
+### Static clients
+
+`mcp.staticClients` registers public clients in config, for first-party apps that need a fixed
+`client_id` an allowlist can name. A static client resolves before CIMD and DCR and behaves like a
+registered public client: PKCE only, no secret, `authorization_code` and `refresh_token`.
+
+| Field          | Required | Notes                                                                                                                             |
+| -------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `clientId`     | yes      | Visible ASCII, at most 2048 characters, unique. Not an https URL (CIMD ids) and not a UUID (DCR ids), so it never shadows either. |
+| `redirectUris` | yes      | `https`, or `http` on a loopback host (any port matches, RFC 8252 §7.3), without a fragment. Custom URL schemes are not accepted. |
+| `clientName`   | no       | Shown on the consent page.                                                                                                        |
+
+A native app uses an https redirect URI it claims as a universal link or app link (on iOS 17.4 and later,
+`ASWebAuthenticationSession` with an `https` callback); a CLI uses a loopback redirect. In `sessionLogin`
+mode a static client gets the same consent page as any other client. In provider mode it goes straight to
+the upstream provider, like a DCR client.
+
+For a first-party app a static client beats the alternatives. DCR mints a random UUID per registration, so
+the id differs per environment and changes if the client table is lost, and pre-registering needs the
+registration endpoint open. A CIMD document hosted on the issuer's own origin works, but the first
+authorization on each node fetches it back over the network through the SSRF guard.
+
+### Rolling out
+
+Deploy a version that understands these keys to every node before adding them to config. An older node
+ignores them: it answers the static client with `invalid_client`, serves no PRM for the new resource, and
+leaves its path to other authentication. Removing a client or a resource takes effect on each node as it
+loads the new config.
+
 ## Native `/mcp` integration & the `withMCPAuth` wrapper
 
 ### Core Bearer validator (`server.registerBearerValidator`)
@@ -352,8 +441,9 @@ scope closes):
 - **Abstains synchronously (`undefined`)** when `mcp.enabled` is not `true` or
   `mcp.issuer` is unset, when the Bearer token is not a 3-segment compact JWT
   whose unverified payload `iss` matches `resolveIssuer(request, mcpConfig)`, or
-  when the request path (`originalPathname ?? pathname`) is outside
-  `mcp.resource`'s path prefix or contains ambiguous path segments (`.`, `..`,
+  when the request path (`originalPathname ?? pathname`) is outside every
+  configured resource's path prefix (`mcp.resource` and each
+  `mcp.additionalResources` entry) or contains ambiguous path segments (`.`, `..`,
   `%2e`, `%2f`, `%5c`, `\`, `//`) — so native Harper operation tokens
   and other plugins' Bearer validators on non-MCP routes continue down the chain
   with zero async overhead (while a plugin MCP token presented to a non-MCP
@@ -371,11 +461,13 @@ scope closes):
   when operation-token verification throws `'invalid token'`.)
 - **Authoritatively rejects (`credentialRejectionError(reason, 401)`)** once a
   token's unverified `iss` claims this plugin's MCP issuer on a route covered by
-  `mcp.resource`:
+  a configured resource. It verifies the token with that resource as the expected `aud`, so a token for
+  another resource is rejected:
   - If `mcp.resource` cannot be parsed as a URL, no signing keys are available,
     cryptographic verification (`alg`, `typ` in `['at+jwt', 'JWT']`, `iss`,
     `aud`, `exp`) fails, or `sub` is a quarantined `unverified:<claim>#<hash>`
-    principal (#231), it emits `oauth.mcp.token.rejected` and throws
+    principal (#231), or the resource is an `mcp.additionalResources` entry that
+    does not list the token's `client_id`, it emits `oauth.mcp.token.rejected` and throws
     `credentialRejectionError(reason, 401)`, stopping core auth from falling
     back to another validator. (If loading signing keys from the `mcp_keys`
     table throws a transient error, it rejects with
@@ -494,16 +586,17 @@ middleware instead of terminating at the handler). This mirrors Harper's own
 
 ### Options
 
-| Option                | Type                                                 | Default                    | Purpose                                                                                                                                                                                  |
-| --------------------- | ---------------------------------------------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `path`                | `string`                                             | (unset)                    | Set only for the default-group fallback — the path this guard owns; requests outside it fall through to `next()`.                                                                        |
-| `onAuthError`         | `(request, reason: string) => any`                   | (unset)                    | Custom denial handler for `401` rejections (not invoked on `503` user-lookup timeouts). **Any falsy return falls back to the default 401** — a no-return handler can't turn into a pass. |
-| `getConfig`           | `() => MCPConfig \| undefined`                       | live plugin config         | MCP config source, read per request. Override for tests.                                                                                                                                 |
-| `logger`              | `Logger`                                             | plugin logger              | Logger for verification failures. Override for tests.                                                                                                                                    |
-| `keyStore`            | `{ getAllPublicKeys(): Promise<...> }`               | the plugin's `MCPKeyStore` | Signing-key source. Override for tests.                                                                                                                                                  |
-| `resolveUser`         | `boolean`                                            | `true`                     | Whether to resolve `request.user` via `getUser` / `server.getUser`. Set `false` to skip `getUser` lookup and leave `request.user` untouched.                                             |
-| `getUser`             | `(username, password, request) => Promise<...> \| …` | `server.getUser`           | Harper user resolver used to populate `request.user`. Override for tests.                                                                                                                |
-| `userLookupTimeoutMs` | `number`                                             | `5000`                     | Deadline in milliseconds for `getUser` resolution; returns `503 Retry-After: 5` directly if exceeded.                                                                                    |
+| Option                | Type                                                 | Default                    | Purpose                                                                                                                                                                                                                                                                 |
+| --------------------- | ---------------------------------------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `resource`            | `string`                                             | `mcp.resource`             | The configured resource this route serves. Tokens must carry it as `aud`, and for an `mcp.additionalResources` entry the token's `client_id` must be listed. Denies every request when it is not configured, or when the request path is under another resource's path. |
+| `path`                | `string`                                             | (unset)                    | Set only for the default-group fallback — the path this guard owns; requests outside it fall through to `next()`.                                                                                                                                                       |
+| `onAuthError`         | `(request, reason: string) => any`                   | (unset)                    | Custom denial handler for `401` rejections (not invoked on `503` user-lookup timeouts). **Any falsy return falls back to the default 401** — a no-return handler can't turn into a pass.                                                                                |
+| `getConfig`           | `() => MCPConfig \| undefined`                       | live plugin config         | MCP config source, read per request. Override for tests.                                                                                                                                                                                                                |
+| `logger`              | `Logger`                                             | plugin logger              | Logger for verification failures. Override for tests.                                                                                                                                                                                                                   |
+| `keyStore`            | `{ getAllPublicKeys(): Promise<...> }`               | the plugin's `MCPKeyStore` | Signing-key source. Override for tests.                                                                                                                                                                                                                                 |
+| `resolveUser`         | `boolean`                                            | `true`                     | Whether to resolve `request.user` via `getUser` / `server.getUser`. Set `false` to skip `getUser` lookup and leave `request.user` untouched.                                                                                                                            |
+| `getUser`             | `(username, password, request) => Promise<...> \| …` | `server.getUser`           | Harper user resolver used to populate `request.user`. Override for tests.                                                                                                                                                                                               |
+| `userLookupTimeoutMs` | `number`                                             | `5000`                     | Deadline in milliseconds for `getUser` resolution; returns `503 Retry-After: 5` directly if exceeded.                                                                                                                                                                   |
 
 A request whose path exceeds 2048 characters is rejected before any token work
 (DoS guard). If MCP is disabled, no token is presented, or no signing keys exist
@@ -532,6 +625,8 @@ server.http(
 			enabled: true,
 			issuer: 'https://my-app.example.com',
 			resource: 'https://my-app.example.com/custom-mcp',
+			// With mcp.additionalResources, copy them too (normalized form): withMCPAuth
+			// checks the resource and its clientIds against this config.
 		}),
 	}),
 	{ urlPath: '/custom-mcp' }

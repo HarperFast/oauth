@@ -51,6 +51,12 @@ import { verifyAccessTokenWithKeySet } from './tokenIssuer.ts';
 import { protectedResourceMetadataUrl, resolveIssuer, resolveResource } from './wellKnown.ts';
 import { emitMCPAuditEvent, type MCPTokenRejectedAuditPayload } from './audit.ts';
 import { getRequestHeader } from '../requestHeaders.ts';
+import {
+	findProtectedResource,
+	resourceAdmitsClient,
+	resourceOwningPath,
+	resourcePathTable,
+} from './protectedResources.ts';
 
 /** Minimal surface MCP token verifiers need from a key source (lets tests inject one). */
 export interface KeySource {
@@ -195,6 +201,13 @@ export interface WithMCPAuthOptions {
 	 */
 	path?: string;
 	/**
+	 * The configured protected resource this route serves: `mcp.resource` (the default) or one of
+	 * `mcp.additionalResources`. Tokens must carry it as `aud`; for an additional resource the
+	 * token's client must still be listed. A resource that is not configured, or a request path that
+	 * another configured resource owns, denies every request.
+	 */
+	resource?: string;
+	/**
 	 * MCP config source, read per request so live config changes apply. Defaults
 	 * to the plugin's live config (`OAuthResource.mcpConfig`).
 	 */
@@ -330,6 +343,11 @@ export function withMCPAuth(handler: HttpListener, options: WithMCPAuthOptions =
 	}
 
 	const { path, onAuthError } = options;
+	if (options.resource !== undefined && (typeof options.resource !== 'string' || !options.resource)) {
+		throw new TypeError('withMCPAuth: resource must be a non-empty resource URI');
+	}
+	const guardedResource = (request: Request, cfg: MCPConfig): string =>
+		options.resource ?? resolveResource(request as any, cfg);
 	const getConfig = options.getConfig ?? (() => OAuthResource.mcpConfig);
 	let defaultKeyStore: MCPKeyStore | undefined;
 	const verifiedTokenMemo = new Map<string, VerifiedTokenMemoEntry>();
@@ -375,14 +393,15 @@ export function withMCPAuth(handler: HttpListener, options: WithMCPAuthOptions =
 					emitAudit({
 						event: 'oauth.mcp.token.rejected',
 						reason,
-						aud: resolveResource(request as any, getConfig() ?? ({} as MCPConfig)),
+						aud: guardedResource(request, getConfig() ?? ({} as MCPConfig)),
 						timestamp: new Date().toISOString(),
 					});
 				} catch {
 					// Audit is best-effort; never let it break the fail-closed 401.
 				}
 			}
-			const metadataUrl = protectedResourceMetadataUrl(request as any, getConfig() ?? ({} as MCPConfig));
+			const deniedCfg = getConfig() ?? ({} as MCPConfig);
+			const metadataUrl = protectedResourceMetadataUrl(request as any, deniedCfg, guardedResource(request, deniedCfg));
 			const defaultResponse = {
 				status: 401,
 				headers: {
@@ -429,7 +448,15 @@ export function withMCPAuth(handler: HttpListener, options: WithMCPAuthOptions =
 		// A bearer token was presented — any denial below is a rejected token (audited).
 		tokenPresented = true;
 
-		const resource = resolveResource(request as any, cfg);
+		const target = findProtectedResource(guardedResource(request, cfg), request as any, cfg);
+		if (!target) {
+			return deny('the resource this route serves is not configured');
+		}
+		const pathOwner = resourceOwningPath(resourcePathTable(cfg), fullRequestPathname ?? requestPathname ?? '/');
+		if (pathOwner && (pathOwner.target.isDefault ? !target.isDefault : pathOwner.target.resource !== target.resource)) {
+			return deny("this route is under another resource's path; bind it with withMCPAuth({ resource })");
+		}
+		const resource = target.resource;
 		const issuer = resolveIssuer(request as any, cfg);
 		const keyStore: KeySource = options.keyStore ?? (defaultKeyStore ??= new MCPKeyStore(logger));
 
@@ -463,6 +490,9 @@ export function withMCPAuth(handler: HttpListener, options: WithMCPAuthOptions =
 		}
 
 		const { claims } = verified;
+		if (!resourceAdmitsClient(target, claims.client_id)) {
+			return deny('client is not permitted for this resource');
+		}
 		if (request.user != null) {
 			const existingUsername = typeof request.user === 'string' ? request.user : request.user?.username;
 			if (

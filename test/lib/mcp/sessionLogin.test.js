@@ -245,17 +245,18 @@ describe('mcp.sessionLogin', () => {
 			assert.equal((await confirm(token)).status, 302);
 		});
 
-		it('passes the client name to the approval hook as it did to the consent hook', async () => {
+		it('passes the client name and resource to the approval hook as it did to the consent hook', async () => {
 			const seen = [];
 			const manager = hooks(async (input) => {
-				seen.push([input.phase, input.clientName]);
+				seen.push([input.phase, input.clientName, input.resource]);
 				return { allow: true };
 			});
-			const token = consentTokenOf(await showConsent({}, manager));
-			await confirm(token, 'approve', {}, manager);
+			const consentPage = await showConsent({}, manager);
+			assert.match(consentPage.body, new RegExp(`Access to: <strong>${QUERY.resource}</strong>`));
+			await confirm(consentTokenOf(consentPage), 'approve', {}, manager);
 			assert.deepEqual(seen, [
-				['consent', CLIENT.client_name],
-				['approve', CLIENT.client_name],
+				['consent', CLIENT.client_name, QUERY.resource],
+				['approve', CLIENT.client_name, QUERY.resource],
 			]);
 		});
 

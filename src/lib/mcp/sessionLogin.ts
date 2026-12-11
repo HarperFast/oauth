@@ -163,7 +163,14 @@ export async function renderSessionAuthorize(
 	const clientName = client.client_name ?? client.client_id;
 	const decision = hookManager
 		? await hookManager.callOnMCPSessionAuthorize(
-				{ user, clientId: state.clientId, clientName, scope: state.scope, phase: 'consent' },
+				{
+					user,
+					clientId: state.clientId,
+					clientName,
+					resource: state.resource,
+					scope: state.scope,
+					phase: 'consent',
+				},
 				request
 			)
 		: { allow: true as const };
@@ -210,6 +217,7 @@ ${switchAccountLink(mcpConfig, returnPath)}
 <div class="info">
 ${clientIdHost ? `<p>Client identity: <strong>${clientIdHost}</strong></p>` : ''}
 <p>Redirect hostname: <strong>${redirectHost}</strong></p>
+<p>Access to: <strong>${escapeHtml(state.resource)}</strong></p>
 </div>
 ${
 	loopback
@@ -301,6 +309,7 @@ export async function handleSessionConsentConfirm(
 					user,
 					clientId: consent.clientId,
 					clientName: consent.clientName,
+					resource: consent.state.resource,
 					scope: consent.state.scope,
 					phase: 'approve',
 				},

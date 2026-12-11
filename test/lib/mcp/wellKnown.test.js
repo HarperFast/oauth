@@ -491,6 +491,32 @@ describe('MCP well-known: handler registration', () => {
 			assert.equal(alsoServed.status, 200, 'slash-less form of the same resource is served');
 		});
 
+		it("serves each additional resource's own path-appended PRM", async () => {
+			currentConfig = {
+				enabled: true,
+				additionalResources: [{ resource: 'https://app.example.com/app', clientIds: ['native-app'] }],
+			};
+			const handler = findHandler('/.well-known/oauth-protected-resource');
+			for (const [pathname, resource] of [
+				['/app', 'https://app.example.com/app'],
+				['/.well-known/oauth-protected-resource/app', 'https://app.example.com/app'],
+				['/mcp', 'https://app.example.com/mcp'],
+				['/', 'https://app.example.com/mcp'],
+			]) {
+				const response = await handler(makeRequest({ pathname }), () => null);
+				assert.equal(response.status, 200, pathname);
+				const body = JSON.parse(response.body);
+				assert.equal(body.resource, resource, pathname);
+				assert.deepEqual(body.authorization_servers, ['https://app.example.com']);
+			}
+			let nextCalled = false;
+			await handler(makeRequest({ pathname: '/app/x' }), () => {
+				nextCalled = true;
+				return null;
+			});
+			assert.equal(nextCalled, true, 'a sub-path of an additional resource still falls through');
+		});
+
 		it('only the PRM is resource-path-aware (AS metadata sub-path 404s)', async () => {
 			currentConfig = { enabled: true };
 			const handler = findHandler('/.well-known/oauth-authorization-server');

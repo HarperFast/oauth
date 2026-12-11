@@ -74,6 +74,13 @@ export interface MCPConfig {
 	 */
 	resource?: string;
 	/**
+	 * Protected resources besides `resource`, each on its own path and limited to the clients it
+	 * lists. Normalized at load: canonical http(s) URIs with non-root, non-overlapping paths.
+	 */
+	additionalResources?: MCPAdditionalResourceConfig[];
+	/** First-party public clients registered in configuration; resolved ahead of CIMD and DCR. */
+	staticClients?: MCPStaticClientConfig[];
+	/**
 	 * Authorization-server issuer URI advertised in AS metadata. Defaults to
 	 * the request origin (scheme + host) when unset.
 	 */
@@ -162,6 +169,23 @@ export interface MCPConfig {
 	 * to mint tokens.
 	 */
 	clientCredentials?: MCPClientCredentialsConfig;
+}
+
+/** An entry of `mcp.additionalResources`. */
+export interface MCPAdditionalResourceConfig {
+	/** Canonical resource URI: the `aud` of its tokens and the `resource` clients request. */
+	resource: string;
+	/** The only clients that may obtain tokens for this resource. */
+	clientIds: string[];
+}
+
+/** An entry of `mcp.staticClients`: a public client (PKCE, no secret). */
+export interface MCPStaticClientConfig {
+	clientId: string;
+	/** https, or http on a loopback host; matched like a registered client's. */
+	redirectUris: string[];
+	/** Shown on the consent page. */
+	clientName?: string;
 }
 
 /** Configuration for the RFC 7523 client_credentials grant (#162). */
@@ -755,6 +779,8 @@ export interface MCPSessionAuthorizeInput {
 	user: string;
 	clientId: string;
 	clientName?: string;
+	/** The protected resource the client asked for (the `aud` of the tokens it will receive). */
+	resource: string;
 	scope?: string;
 	phase: 'consent' | 'approve';
 	signal: AbortSignal;

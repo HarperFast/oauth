@@ -24,6 +24,8 @@ import { registerWellKnownHandlers } from './lib/mcp/wellKnown.ts';
 import { registerMCPBearerValidator } from './lib/mcp/bearerValidator.ts';
 import { interactivePrivateKeyJwtEnabled } from './lib/mcp/clientAuthMethod.ts';
 import { algFromPrivateKeyPem } from './lib/mcp/keyStore.ts';
+import { normalizeAdditionalResources } from './lib/mcp/protectedResources.ts';
+import { normalizeStaticClients } from './lib/mcp/staticClients.ts';
 import { redactSecrets } from './lib/redact.ts';
 import { normalizePostLoginRedirectOrigins, type OriginPattern } from './lib/loginHandoff.ts';
 import type { Scope, OAuthPluginConfig, ProviderRegistry, OAuthHooks, OAuthProviderConfig } from './types.ts';
@@ -342,6 +344,10 @@ export async function handleApplication(scope: Scope): Promise<void> {
 					`mcp.resource must be an absolute http(s) URL without query, fragment, or credentials (got: "${redactedResource}")`
 				);
 			}
+		}
+		if (mcpConfig?.enabled) {
+			normalizeAdditionalResources(mcpConfig);
+			normalizeStaticClients(mcpConfig);
 		}
 		// client_credentials mints tokens for headless agents with no human in
 		// the loop, so its prerequisites are startup errors, not runtime 4xxs:

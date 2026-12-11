@@ -1,7 +1,8 @@
 # Integration-test fixture for MCP authorization through the application's own
 # session (mcp.sessionLogin). No upstream providers at all: session mode must
 # boot and serve MCP on its own. A password sign-in resource stands in for the
-# host application's login.
+# host application's login. An additional resource (/app) is limited to a
+# static first-party client.
 
 rest: true
 
@@ -12,6 +13,13 @@ rest: true
     issuer: 'https://mcp.test'
     resource: 'https://mcp.test/mcp'
     dynamicClientRegistration: {}
+    additionalResources:
+      - resource: 'https://mcp.test/app'
+        clientIds: ['native-test-app']
+    staticClients:
+      - clientId: 'native-test-app'
+        clientName: 'Native test app'
+        redirectUris: ['http://127.0.0.1:19997/cb']
     sessionLogin:
       loginUrl: '/sign-in?return={returnTo}'
 

@@ -304,6 +304,36 @@ describe('OAuth Plugin Options Watcher', () => {
 		assert.ok(resources.oauth, 'OAuth resource should be registered');
 	});
 
+	it('should fail to start when an additional resource overlaps mcp.resource', async () => {
+		scope.options._config.mcp = {
+			enabled: true,
+			issuer: 'https://app.example.com',
+			additionalResources: [{ resource: 'https://app.example.com/mcp/app', clientIds: ['native-app'] }],
+		};
+		await assert.rejects(handleApplication(scope), /overlaps mcp\.resource/);
+	});
+
+	it('should start with additional resources and static clients, normalized', async () => {
+		scope.options._config.mcp = {
+			enabled: true,
+			issuer: 'https://app.example.com',
+			additionalResources: [{ resource: 'https://app.example.com/app', clientIds: 'native-app' }],
+			staticClients: [{ clientId: 'native-app', redirectUris: 'https://app.example.com/app/oauth/callback' }],
+		};
+		await handleApplication(scope);
+		const mcp = OAuthResource.mcpConfig;
+		assert.deepEqual(mcp.additionalResources, [{ resource: 'https://app.example.com/app', clientIds: ['native-app'] }]);
+		assert.deepEqual(mcp.staticClients, [
+			{ clientId: 'native-app', redirectUris: ['https://app.example.com/app/oauth/callback'] },
+		]);
+	});
+
+	it('should leave additional resources and static clients unvalidated while mcp is disabled', async () => {
+		scope.options._config.mcp = { enabled: false, additionalResources: '${APP_RESOURCES}', staticClients: 42 };
+		await handleApplication(scope);
+		assert.ok(resources.oauth, 'OAuth resource should be registered');
+	});
+
 	it('should update configuration when options change', async () => {
 		await handleApplication(scope);
 

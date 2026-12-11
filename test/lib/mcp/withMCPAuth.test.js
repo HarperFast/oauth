@@ -601,6 +601,70 @@ describe('withMCPAuth — happy path', () => {
 	});
 });
 
+describe('withMCPAuth — resource option (additional protected resources)', () => {
+	const APP = 'https://app.example.com/app';
+	const APP_PRM = 'https://app.example.com/.well-known/oauth-protected-resource/app';
+	const appConfig = (clientIds = ['native-app']) => ({
+		...config,
+		additionalResources: [{ resource: APP, clientIds }],
+	});
+	const appToken = (overrides = {}) => mint({ audience: APP, clientId: 'native-app', ...overrides });
+	const appOpts = (extra = {}) => opts({ getConfig: () => appConfig(), resource: APP, ...extra });
+
+	it('rejects a non-string or empty resource at wrap time', () => {
+		for (const resource of ['', 42, null]) {
+			assert.throws(() => withMCPAuth(spyHandler().handler, opts({ resource })), TypeError);
+		}
+	});
+
+	it("serves a listed client's token for the guarded resource", async () => {
+		const { handler, calls } = spyHandler();
+		const res = await withMCPAuth(handler, appOpts())(req(`Bearer ${appToken()}`, { pathname: '/app/x' }), NEXT);
+		assert.equal(res.status, 200);
+		assert.equal(calls[0].request.mcp.aud, APP);
+		assert.equal(calls[0].request.mcp.client_id, 'native-app');
+	});
+
+	it("rejects a default-resource token and points the challenge at the guarded resource's PRM", async () => {
+		const { handler, calls } = spyHandler();
+		const res = await withMCPAuth(handler, appOpts())(req(`Bearer ${mint()}`, { pathname: '/app/x' }), NEXT);
+		assert.equal(res.status, 401);
+		assert.equal(res.headers['WWW-Authenticate'], `Bearer resource_metadata="${APP_PRM}"`);
+		assert.equal(calls.length, 0);
+	});
+
+	it('rejects a token whose client the resource no longer lists', async () => {
+		const { handler, calls } = spyHandler();
+		const wrapped = withMCPAuth(handler, appOpts({ getConfig: () => appConfig(['someone-else']) }));
+		const res = await wrapped(req(`Bearer ${appToken()}`, { pathname: '/app/x' }), NEXT);
+		assert.equal(res.status, 401);
+		assert.match(JSON.parse(res.body).error_description, /client is not permitted/);
+		assert.equal(calls.length, 0);
+	});
+
+	it('denies every request when the guarded resource is not configured', async () => {
+		const { handler, calls } = spyHandler();
+		const wrapped = withMCPAuth(handler, appOpts({ getConfig: () => config }));
+		const res = await wrapped(req(`Bearer ${appToken()}`, { pathname: '/app/x' }), NEXT);
+		assert.equal(res.status, 401);
+		assert.match(JSON.parse(res.body).error_description, /not configured/);
+		assert.equal(calls.length, 0);
+	});
+
+	it("denies a route bound to one resource but mounted under another's path", async () => {
+		const { handler, calls } = spyHandler();
+		const unbound = withMCPAuth(handler, opts({ getConfig: () => appConfig() }));
+		const onApp = await unbound(req(`Bearer ${mint()}`, { pathname: '/app/x' }), NEXT);
+		assert.equal(onApp.status, 401);
+		assert.match(JSON.parse(onApp.body).error_description, /another resource/);
+		const onMcp = await withMCPAuth(handler, appOpts())(req(`Bearer ${appToken()}`, { pathname: '/mcp' }), NEXT);
+		assert.equal(onMcp.status, 401);
+		assert.equal(calls.length, 0);
+		const elsewhere = await unbound(req(`Bearer ${mint()}`, { pathname: '/tools' }), NEXT);
+		assert.equal(elsewhere.status, 200, "a path no resource owns keeps today's behavior");
+	});
+});
+
 describe('withMCPAuth — default-group registration (path option)', () => {
 	it('falls through (calls next) for a path it does not own', async () => {
 		const { handler, calls } = spyHandler();

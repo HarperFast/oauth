@@ -57,3 +57,7 @@ config built outside `buildProviderConfig` — e.g. `TenantManager` — ever
 crosses). Keeping them dependency-free of both callers avoids a three-way
 import cycle; each duplicates the few trivial predicates it needs (e.g.
 `hasUsableIssuer`) rather than importing them.
+
+The same holds for everything they import. `discovery.ts` imports `mcp/cimd.ts`, so `cimd.ts` and its
+imports (`mcp/staticClients.ts`) take `isUnresolvedEnvPlaceholder` from the leaf `envPlaceholder.ts`, not
+`config.ts`. Breaking this fails at load with a `ReferenceError` (temporal dead zone) in `discovery.js`.

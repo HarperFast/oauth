@@ -431,6 +431,61 @@ describe('createMCPBearerValidator — happy path', () => {
 	});
 });
 
+describe('createMCPBearerValidator — additional protected resources', () => {
+	const APP = 'https://app.example.com/app';
+	const appConfig = (clientIds = ['native-app']) => ({
+		...config,
+		additionalResources: [{ resource: APP, clientIds }],
+	});
+	const appToken = (overrides = {}) => mint({ audience: APP, clientId: 'native-app', ...overrides });
+
+	function rejectsWith401(promise) {
+		return assert.rejects(promise, (err) => err.statusCode === 401 && isCredentialRejection(err));
+	}
+
+	it("accepts each resource's token on its own path", async () => {
+		const { validator } = makeValidator({ getConfig: () => appConfig() });
+		assert.equal((await validator(appToken(), req({ pathname: '/app/clusters' })))?.username, 'alice@example.com');
+		assert.equal((await validator(appToken(), req({ pathname: '/app' })))?.username, 'alice@example.com');
+		assert.equal((await validator(mint(), req({ pathname: '/mcp' })))?.username, 'alice@example.com');
+	});
+
+	it("rejects a token presented on another configured resource's path", async () => {
+		const { validator, events } = makeValidator({ getConfig: () => appConfig() });
+		await rejectsWith401(validator(mint(), req({ pathname: '/app/clusters' })));
+		await rejectsWith401(validator(appToken(), req({ pathname: '/mcp' })));
+		assert.deepEqual(
+			events.map((event) => event.aud),
+			[APP, RESOURCE]
+		);
+	});
+
+	it('abstains off every resource path, including look-alike and ambiguous paths', () => {
+		const { validator, events } = makeValidator({ getConfig: () => appConfig() });
+		for (const pathname of ['/apps', '/application/x', '/SomeTable/1', '/app/../mcp', '/app%2Fx']) {
+			assert.equal(validator(appToken(), req({ pathname })), undefined, pathname);
+		}
+		assert.equal(events.length, 0);
+	});
+
+	it('rejects a token whose client the resource no longer lists, and one without a client_id', async () => {
+		const { validator } = makeValidator({ getConfig: () => appConfig(['someone-else']) });
+		await rejectsWith401(validator(appToken(), req({ pathname: '/app/x' })));
+		const { validator: listed } = makeValidator({ getConfig: () => appConfig() });
+		await rejectsWith401(listed(appToken({ clientId: undefined }), req({ pathname: '/app/x' })));
+	});
+
+	it('follows a live change to the resource list on the same config object', async () => {
+		const live = appConfig();
+		const { validator } = makeValidator({ getConfig: () => live });
+		assert.ok(await validator(appToken(), req({ pathname: '/app/x' })));
+		live.additionalResources = undefined;
+		assert.equal(validator(appToken(), req({ pathname: '/app/x' })), undefined, 'a removed resource owns no path');
+		live.additionalResources = [{ resource: APP, clientIds: ['someone-else'] }];
+		await rejectsWith401(validator(appToken(), req({ pathname: '/app/x' })));
+	});
+});
+
 describe('registerMCPBearerValidator', () => {
 	it('returns undefined when server.registerBearerValidator is not available', () => {
 		assert.equal(registerMCPBearerValidator(undefined), undefined);
