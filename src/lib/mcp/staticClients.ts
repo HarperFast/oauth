@@ -1,10 +1,3 @@
-/**
- * Clients registered in configuration (`mcp.staticClients`): first-party public clients, such as a
- * native app, that need a stable `client_id` an operator can name in `mcp.additionalResources`.
- * They resolve ahead of CIMD and DCR and behave as stored public clients: PKCE, no secret,
- * `authorization_code` and `refresh_token`.
- */
-
 import type { MCPClientRecord, MCPConfig } from '../../types.ts';
 import { isUnresolvedEnvPlaceholder } from '../envPlaceholder.ts';
 import { isCimdClientId, MAX_CLIENT_ID_LENGTH } from './cimd.ts';
@@ -14,7 +7,6 @@ const STATIC_CLIENT_ID_PATTERN = /^[\x21-\x7e]+$/;
 /** The shape of a DCR-minted client_id (randomUUID); reserved so a static client never shadows a registered one. */
 const DCR_CLIENT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** The configured client with this id as a fresh client record, or undefined. */
 export function findStaticClient(clientId: string, mcpConfig: MCPConfig | undefined): MCPClientRecord | undefined {
 	const list = mcpConfig?.staticClients;
 	if (!Array.isArray(list)) return undefined;

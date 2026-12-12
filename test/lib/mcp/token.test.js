@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import { logger as harperMockLogger } from 'harper';
 import { handleToken, parseBasicAuth, _resetGrantRateLimiter } from '../../../dist/lib/mcp/token.js';
+import { handleMCPPost } from '../../../dist/lib/mcp/index.js';
 import { MAX_ASSERTION_LENGTH } from '../../../dist/lib/mcp/clientAssertion.js';
 import { resetMCPAssertionJtisTableCache } from '../../../dist/lib/mcp/assertionJtiStore.js';
 import { resetMCPAuthCodesTableCache } from '../../../dist/lib/mcp/authCodeStore.js';
@@ -856,7 +857,7 @@ describe('handleToken', () => {
 
 		it('refuses a code for a client the resource no longer lists, without consuming it', async () => {
 			seedCode('app-delisted', { resource: APP });
-			for (const extra of [{}, { resource: APP }]) {
+			for (const extra of [{}, { resource: APP }, { resource: RESOURCE }, { resource: [APP, RESOURCE] }]) {
 				const res = await handleToken(
 					{ headers: {} },
 					codeGrantBody('app-delisted', extra),
@@ -874,7 +875,7 @@ describe('handleToken', () => {
 				['gone-default', 'https://old.example.com/mcp'],
 			]) {
 				seedCode(code, { resource: stored });
-				for (const extra of [{}, { resource: stored }]) {
+				for (const extra of [{}, { resource: stored }, { resource: RESOURCE }, { resource: [stored, RESOURCE] }]) {
 					const res = await handleToken({ headers: {} }, codeGrantBody(code, extra), mcpConfig);
 					assert.equal(res.status, 400);
 					assert.equal(res.body.error, 'invalid_grant', `${code} ${JSON.stringify(extra)}`);
@@ -918,7 +919,7 @@ describe('handleToken', () => {
 				const token = seedFamily(label, { resource: APP });
 				const familyId = `${FAMILY_ID_PREFIX}${label}`;
 				const hashBefore = families.get(familyId).current_token_hash;
-				for (const extra of [{}, { resource: APP }]) {
+				for (const extra of [{}, { resource: APP }, { resource: RESOURCE }, { resource: [APP, RESOURCE] }]) {
 					const res = await handleToken({ headers: {} }, refreshGrantBody(token, extra), config);
 					assert.equal(res.status, 400);
 					assert.equal(res.body.error, 'invalid_grant', `${label} ${JSON.stringify(extra)}`);
@@ -928,6 +929,63 @@ describe('handleToken', () => {
 				const retry = await handleToken({ headers: {} }, refreshGrantBody(token), appConfig());
 				assert.equal(retry.status, 200, 'the family works again once its client is listed');
 			}
+		});
+
+		it('reads the live config when it consumes a code', async () => {
+			seedCode('live-code', { resource: APP });
+			for (const live of [mcpConfig, appConfig(['someone-else']), { ...appConfig(), enabled: false }, undefined]) {
+				const res = await handleToken(
+					{ headers: {} },
+					codeGrantBody('live-code'),
+					appConfig(),
+					undefined,
+					undefined,
+					() => live
+				);
+				assert.equal(res.body.error, 'invalid_grant', JSON.stringify(live?.additionalResources));
+				assert.ok(codes.has('live-code'));
+			}
+			const ok = await handleToken({ headers: {} }, codeGrantBody('live-code'), mcpConfig, undefined, undefined, () =>
+				appConfig()
+			);
+			assert.equal(ok.status, 200, JSON.stringify(ok.body));
+		});
+
+		it('re-reads the live config after the signing key loads, before rotating a family', async () => {
+			const token = seedFamily('live-fam', { resource: APP });
+			const familyId = `${FAMILY_ID_PREFIX}live-fam`;
+			const hashBefore = families.get(familyId).current_token_hash;
+			const reads = [appConfig(), appConfig(['someone-else'])];
+			let read = 0;
+			const res = await handleToken(
+				{ headers: {} },
+				refreshGrantBody(token),
+				appConfig(),
+				undefined,
+				undefined,
+				() => reads[Math.min(read++, reads.length - 1)]
+			);
+			assert.equal(read, 2);
+			assert.equal(res.body.error, 'invalid_grant');
+			assert.equal(families.get(familyId).current_token_hash, hashBefore);
+			const retry = await handleToken({ headers: {} }, refreshGrantBody(token), appConfig());
+			assert.equal(retry.status, 200, 'the refused request did not rotate the family');
+		});
+
+		it('passes the live config from the token route', async () => {
+			seedCode('route-code', { resource: APP });
+			const res = await handleMCPPost(
+				'token',
+				{ headers: {} },
+				codeGrantBody('route-code'),
+				appConfig(),
+				{},
+				undefined,
+				undefined,
+				() => mcpConfig
+			);
+			assert.equal(res.body.error, 'invalid_grant');
+			assert.ok(codes.has('route-code'));
 		});
 
 		it('leaves the default resource open to every client', async () => {

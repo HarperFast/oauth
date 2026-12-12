@@ -1,7 +1,3 @@
-/**
- * Tests for mcp.staticClients: config normalization and resolution ahead of CIMD and DCR.
- */
-
 import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeStaticClients, findStaticClient } from '../../../dist/lib/mcp/staticClients.js';

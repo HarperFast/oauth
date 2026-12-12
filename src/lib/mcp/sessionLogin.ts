@@ -15,6 +15,7 @@ import {
 	readBrowserSecret,
 } from './consentBinding.ts';
 import { handleMCPCallback } from './callback.ts';
+import { grantResourceAdmitsClient } from './protectedResources.ts';
 import { escapeHtml, isLoopbackRedirect } from './authorize.ts';
 import { resolveIssuer } from './wellKnown.ts';
 import { issueSessionConsent, redeemSessionConsent, SESSION_CONSENT_TOKEN_PATTERN } from './sessionConsentStore.ts';
@@ -302,6 +303,16 @@ export async function handleSessionConsentConfirm(
 	if (decision === 'deny') {
 		logger?.info?.(`MCP session confirm: user denied client=${consent.clientId}`);
 		return clientRedirect(request, mcpConfig, consent.state, 'access_denied', 'The user denied the request');
+	}
+	if (!grantResourceAdmitsClient(consent.state.resource, consent.clientId, request as any, mcpConfig)) {
+		logger?.warn?.(`MCP session confirm: resource is no longer available to client=${consent.clientId}`);
+		return clientRedirect(
+			request,
+			mcpConfig,
+			consent.state,
+			'invalid_target',
+			'resource is not available to this client'
+		);
 	}
 	const verdict = hookManager
 		? await hookManager.callOnMCPSessionAuthorize(

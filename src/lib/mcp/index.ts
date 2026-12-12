@@ -43,7 +43,8 @@ export type { WithMCPAuthOptions } from './withMCPAuth.ts';
  * be able to probe whether MCP support is configured).
  *
  * `hookManager` is forwarded to `handleToken` so `onMCPTokenIssued` fires
- * on successful token issuance.
+ * on successful token issuance. `getConfig` returns the live config, which
+ * the token endpoint re-reads before it spends a grant.
  */
 export async function handleMCPPost(
 	action: string,
@@ -52,7 +53,8 @@ export async function handleMCPPost(
 	mcpConfig: MCPConfig | undefined,
 	providers: ProviderRegistry,
 	hookManager?: HookManager,
-	logger?: Logger
+	logger?: Logger,
+	getConfig: () => MCPConfig | undefined = () => mcpConfig
 ): Promise<any> {
 	if (!mcpConfig?.enabled) {
 		return { status: 404, body: { error: 'Not found' } };
@@ -63,7 +65,7 @@ export async function handleMCPPost(
 	}
 
 	if (action === 'token') {
-		return handleToken(request, body, mcpConfig, hookManager, logger);
+		return handleToken(request, body, mcpConfig, hookManager, logger, getConfig);
 	}
 
 	if (action === 'confirm') {

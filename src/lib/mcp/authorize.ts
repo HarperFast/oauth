@@ -137,7 +137,6 @@ export function redirectUriMatches(requested: string, registered: string[]): boo
 	return false;
 }
 
-/** The configured resource this client may request, or why not. */
 function validateCanonicalResource(
 	resource: string,
 	clientId: string,
@@ -540,10 +539,10 @@ export async function handleAuthorize(
 			});
 		} catch (error) {
 			logger?.error?.(
-				'MCP authorize: failed to generate CIMD confirm token:',
+				'MCP authorize: failed to generate the confirm token:',
 				error instanceof Error ? error.message : String(error)
 			);
-			return redirect('server_error', 'Failed to initialize CIMD confirmation');
+			return redirect('server_error', 'Failed to initialize the confirmation page');
 		}
 
 		logger?.info?.(`MCP authorize: client=${query.client_id}; showing interstitial page`);
@@ -657,7 +656,7 @@ export async function handleAuthorizeConfirm(
 		};
 	}
 
-	logger?.info?.(`MCP confirm: proceeding with CIMD authorization for client=${mcpState.clientId}`);
+	logger?.info?.(`MCP confirm: user confirmed; proceeding with authorization for client=${mcpState.clientId}`);
 
 	return performUpstreamRedirect(request, mcpState, providers, mcpConfig, logger);
 }

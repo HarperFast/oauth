@@ -285,6 +285,29 @@ describe('mcp.sessionLogin', () => {
 			assert.equal(authCodes.size, 0);
 		});
 
+		it('checks the resource allowlist before the approval hook runs', async () => {
+			const APP = `${ISSUER}/app`;
+			const appConfig = (clientIds) => ({ ...CONFIG, additionalResources: [{ resource: APP, clientIds }] });
+			const page = await handleAuthorize(
+				request(),
+				target({ ...QUERY, resource: APP }),
+				appConfig([CLIENT.client_id]),
+				{},
+				undefined,
+				hooks()
+			);
+			assert.equal(page.status, 200, page.body);
+			const phases = [];
+			const manager = hooks(async ({ phase }) => {
+				phases.push(phase);
+				return { allow: true };
+			});
+			const response = await confirm(consentTokenOf(page), 'approve', {}, manager, appConfig(['someone-else']));
+			assert.equal(new URL(response.headers.Location).searchParams.get('error'), 'invalid_target');
+			assert.deepEqual(phases, []);
+			assert.equal(authCodes.size, 0);
+		});
+
 		it('refuses once sessionLogin has been turned off', async () => {
 			const token = consentTokenOf(await showConsent());
 			const response = await confirm(token, 'approve', {}, hooks(), { enabled: true, issuer: ISSUER });

@@ -87,7 +87,6 @@ export async function handleMCPCallback(
 			issuer
 		);
 	}
-	// Re-checked against the config at approval: the code exchange would refuse it anyway.
 	if (!grantResourceAdmitsClient(mcpState.resource, mcpState.clientId, request as any, mcpConfig)) {
 		return buildErrorRedirect(
 			mcpState.redirectUri,

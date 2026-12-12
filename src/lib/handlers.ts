@@ -370,7 +370,7 @@ export async function handleCallback(
 	// (same generic response; nothing in a mis-purposed token is trusted,
 	// including its mcp redirect_uri).
 	if (tokenData._confirm) {
-		logger?.warn?.('CIMD confirm token presented as upstream OAuth state; rejecting');
+		logger?.warn?.('MCP confirm token presented as upstream OAuth state; rejecting');
 		const loginUrl = `/oauth/${providerName}/login?error=session_expired`;
 		return { status: 302, headers: { Location: loginUrl } };
 	}

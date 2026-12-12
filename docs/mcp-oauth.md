@@ -276,7 +276,9 @@ expires. This check runs per family on refresh, with no startup sweep.
 A code or refresh family stays bound to the resource it was authorized for. A token request naming
 another resource gets `invalid_target`. One whose resource is no longer configured (an
 `mcp.additionalResources` entry that was removed, or the old value after `mcp.resource` changed) gets
-`invalid_grant` before the code is consumed or the family rotated, so the client reauthorizes.
+`invalid_grant`, whatever `resource` it names, so the client reauthorizes. The token endpoint reads the
+live config just before it consumes the code or rotates the family, so a reload that lands during the
+request still applies.
 
 Families with `p1-` ids from 2.7.x keep their provenance: refresh treats them
 as bound to `none` for CIMD clients, or to the registered method (default
@@ -377,8 +379,8 @@ A client asks for an additional resource the way it asks for the default one: `r
 - **Client allowlist.** At `/oauth/mcp/authorize` a client the resource does not list gets an
   `invalid_target` error redirect, before sign-in or consent. The code is minted only if the policy still
   allows it at approval. The code exchange and every refresh check again before the code is consumed or
-  the family rotated, and refuse with `invalid_grant` once the client is delisted or the resource removed,
-  whether or not the request repeats `resource`. The core Bearer validator and `withMCPAuth` check the
+  the family rotated, against the live config, and refuse with `invalid_grant` once the client is
+  delisted or the resource removed, whatever `resource` the request names. The core Bearer validator and `withMCPAuth` check the
   token's `client_id` on every request, against the config in force once the token is verified, so
   delisting a client also stops its unexpired access tokens.
 - **`client_credentials`** issues tokens for the default resource only; naming an additional resource gets
@@ -390,8 +392,8 @@ A client asks for an additional resource the way it asks for the default one: `r
   `withMCPAuth(handler, { resource })`.
 - **Discovery.** Each additional resource has its own Protected Resource Metadata document at the
   path-appended location (`/.well-known/oauth-protected-resource/app`), and `withMCPAuth`'s challenge
-  for that resource points there. Once a resource is removed from config, its document is gone and the
-  challenge is a bare `Bearer`.
+  for that resource points there. Once a resource is removed from config, or while MCP is disabled, its
+  document is gone and the challenge is a bare `Bearer`.
 - **Hooks and consent.** [`onMCPSessionAuthorize`](./lifecycle-hooks.md#onmcpsessionauthorize) receives
   `resource` in both phases, the consent page names it, and `onMCPTokenIssued` reports it as `aud`.
 

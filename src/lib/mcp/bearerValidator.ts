@@ -16,6 +16,7 @@ import {
 	resourceOwningPath,
 	resourcePathTable,
 	type ResourcePath,
+	type ResourceTable,
 } from './protectedResources.ts';
 import { getRequestPathname, hasAmbiguousPathSegments, verifyMCPAccessToken, type KeySource } from './withMCPAuth.ts';
 
@@ -89,6 +90,9 @@ export function createMCPBearerValidator(options: MCPBearerValidatorOptions = {}
 	let cachedCfg: MCPConfig | undefined;
 	let cachedIssuerInput: string | undefined;
 	let cachedIssuer: string | undefined;
+	let cachedResourceInput: unknown;
+	let cachedAdditionalInput: unknown;
+	let cachedTable: ResourceTable | undefined;
 	let loggedSyncError = false;
 	let warnedQuarantineSubject = false;
 
@@ -99,6 +103,7 @@ export function createMCPBearerValidator(options: MCPBearerValidatorOptions = {}
 		let cfg: MCPConfig | undefined;
 		let issuer: string;
 		let owner: ResourcePath;
+		let table: ResourceTable;
 		let requestPathname: string | undefined;
 		try {
 			cfg = getConfig();
@@ -106,17 +111,28 @@ export function createMCPBearerValidator(options: MCPBearerValidatorOptions = {}
 				return undefined;
 			}
 
-			if (cfg !== cachedCfg || cfg.issuer !== cachedIssuerInput || !cachedIssuer) {
+			if (
+				cfg !== cachedCfg ||
+				cfg.issuer !== cachedIssuerInput ||
+				cfg.resource !== cachedResourceInput ||
+				cfg.additionalResources !== cachedAdditionalInput ||
+				!cachedIssuer ||
+				!cachedTable
+			) {
 				cachedIssuer = resolveIssuer({} as any, cfg);
+				cachedTable = resourcePathTable(cfg);
 				cachedCfg = cfg;
 				cachedIssuerInput = cfg.issuer;
+				cachedResourceInput = cfg.resource;
+				cachedAdditionalInput = cfg.additionalResources;
 			}
 			issuer = cachedIssuer;
+			table = cachedTable;
 
 			requestPathname = getRequestPathname(request);
 			const p = requestPathname ?? '/';
 			if (hasAmbiguousPathSegments(p)) return undefined;
-			const found = resourceOwningPath(resourcePathTable(cfg), p);
+			const found = resourceOwningPath(table, p);
 			if (!found) return undefined;
 			owner = found;
 
@@ -197,9 +213,12 @@ export function createMCPBearerValidator(options: MCPBearerValidatorOptions = {}
 				}
 				// Re-read: the policy may have changed while verification awaited.
 				const liveCfg = getConfig();
-				const liveOwner = liveCfg?.enabled
-					? resourceOwningPath(resourcePathTable(liveCfg), requestPathname ?? '/')
-					: undefined;
+				let liveOwner: ResourcePath | undefined = owner;
+				if (liveCfg !== activeCfg || !liveCfg?.enabled || resourcePathTable(liveCfg) !== table) {
+					liveOwner = liveCfg?.enabled
+						? resourceOwningPath(resourcePathTable(liveCfg), requestPathname ?? '/')
+						: undefined;
+				}
 				if (liveOwner?.target.resource !== resource) {
 					return reject('the resource for this path changed during validation');
 				}

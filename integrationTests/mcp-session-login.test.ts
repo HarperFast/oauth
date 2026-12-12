@@ -108,7 +108,6 @@ async function signIn(base: string): Promise<string[]> {
 	return cookiesFrom(reply);
 }
 
-/** Show the consent page to a signed-in browser and approve it; the code from the callback. */
 async function consentAndApprove(base: string, authorizePath: string, sessionCookies: string[]): Promise<string> {
 	const consent = await send(base, 'GET', authorizePath, { headers: { cookie: sessionCookies.join('; ') } });
 	strictEqual(consent.status, 200, consent.body);

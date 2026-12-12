@@ -307,16 +307,17 @@ function wellKnownPathMatches(
 	// `/mcp-evil` match `/mcp`. The bare-mount `/` case is handled above, and an
 	// empty resourcePath is skipped, so this can never broaden to serve `/`.
 	const normalized = reqPath.length > 1 && reqPath.endsWith('/') ? reqPath.slice(0, -1) : reqPath;
-	const resources: string[] = [];
-	for (const { target } of resourcePathTable(cfg)) {
-		if (!target.isDefault) resources.push(target.resource);
+	for (const entry of resourcePathTable(cfg).entries) {
+		if (entry.target.isDefault || entry.prefix === undefined) continue;
+		if (normalized === entry.pathname || normalized === match.exactPath + entry.pathname) {
+			return { resource: entry.target.resource };
+		}
 	}
-	resources.push(resolveResource(req, cfg));
-	const resource = resources.find((candidate) => {
-		const resourcePath = resourcePathOf(candidate);
-		return resourcePath !== '' && (normalized === resourcePath || normalized === match.exactPath + resourcePath);
-	});
-	return resource === undefined ? undefined : { resource };
+	const resource = resolveResource(req, cfg);
+	const resourcePath = resourcePathOf(resource);
+	return resourcePath !== '' && (normalized === resourcePath || normalized === match.exactPath + resourcePath)
+		? { resource }
+		: undefined;
 }
 
 /**

@@ -500,6 +500,30 @@ describe('createMCPBearerValidator — additional protected resources', () => {
 			await rejectsWith401(validator(appToken(), req({ pathname: '/app/x' })));
 		}
 	});
+
+	it('picks up a resource list replaced on the same config object', async () => {
+		const live = { ...config };
+		const { validator } = makeValidator({ getConfig: () => live });
+		assert.equal(validator(appToken(), req({ pathname: '/app/x' })), undefined);
+		live.additionalResources = appConfig().additionalResources;
+		const result = await validator(appToken(), req({ pathname: '/app/x' }));
+		assert.equal(result.username, 'alice@example.com');
+	});
+
+	it('applies an allowlist edited in place while the token is being verified', async () => {
+		const live = appConfig();
+		const ids = live.additionalResources[0].clientIds;
+		const { validator } = makeValidator({
+			getConfig: () => live,
+			keyStore: {
+				async getAllPublicKeys() {
+					ids.splice(0, ids.length, 'someone-else');
+					return [key];
+				},
+			},
+		});
+		await rejectsWith401(validator(appToken(), req({ pathname: '/app/x' })));
+	});
 });
 
 describe('registerMCPBearerValidator', () => {

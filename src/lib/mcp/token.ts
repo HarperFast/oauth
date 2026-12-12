@@ -383,6 +383,19 @@ function hasUnauthorizedResource(body: any, authorizedResource: string | undefin
 
 const RESOURCE_NOT_PERMITTED = "The grant's resource is no longer available to this client; reauthorize";
 
+type ConfigSource = () => MCPConfig | undefined;
+
+/** Read at the moment a grant is spent, so a reload during the lookups before it still applies. */
+function liveGrantAdmits(
+	resource: unknown,
+	clientId: string,
+	request: Request | undefined,
+	getConfig: ConfigSource
+): boolean {
+	const live = getConfig();
+	return live?.enabled === true && grantResourceAdmitsClient(resource, clientId, request as any, live);
+}
+
 /** The client's identity from an assertion's unverified `sub`, when no client_id was sent (RFC 7521 §4.2). */
 function unverifiedAssertionSubject(assertion: string): string | undefined {
 	const payloadSegment = assertion.split('.')[1];
@@ -751,6 +764,7 @@ async function handleAuthorizationCodeGrant(
 	client: MCPClientRecord,
 	clientAuthMethod: ClientAuthMethod,
 	mcpConfig: MCPConfig,
+	getConfig: ConfigSource,
 	hookManager?: HookManager,
 	logger?: Logger
 ): Promise<TokenResponse> {
@@ -802,11 +816,11 @@ async function handleAuthorizationCodeGrant(
 	if (!pkceMatches(codeVerifier, record.code_challenge)) {
 		return errorResponse(400, 'invalid_grant', 'PKCE verification failed');
 	}
+	if (!liveGrantAdmits(record.resource, client.client_id, request, getConfig)) {
+		return errorResponse(400, 'invalid_grant', RESOURCE_NOT_PERMITTED);
+	}
 	if (hasUnauthorizedResource(body, record.resource)) {
 		return errorResponse(400, 'invalid_target', 'resource does not match the authorized MCP resource');
-	}
-	if (!grantResourceAdmitsClient(record.resource, client.client_id, request as any, mcpConfig)) {
-		return errorResponse(400, 'invalid_grant', RESOURCE_NOT_PERMITTED);
 	}
 
 	// Strict single-use consume: if the delete fails, the code might still be
@@ -843,6 +857,7 @@ async function handleRefreshTokenGrant(
 	client: MCPClientRecord,
 	clientAuthMethod: ClientAuthMethod,
 	mcpConfig: MCPConfig,
+	getConfig: ConfigSource,
 	hookManager?: HookManager,
 	logger?: Logger
 ): Promise<TokenResponse> {
@@ -957,11 +972,11 @@ async function handleRefreshTokenGrant(
 			'Refresh token is bound to a different client authentication method; reauthorize'
 		);
 	}
+	if (!liveGrantAdmits(family.resource, client.client_id, request, getConfig)) {
+		return errorResponse(400, 'invalid_grant', RESOURCE_NOT_PERMITTED);
+	}
 	if (hasUnauthorizedResource(body, family.resource)) {
 		return errorResponse(400, 'invalid_target', 'resource does not match the authorized MCP resource');
-	}
-	if (!grantResourceAdmitsClient(family.resource, client.client_id, request as any, mcpConfig)) {
-		return errorResponse(400, 'invalid_grant', RESOURCE_NOT_PERMITTED);
 	}
 
 	// Sign the access token BEFORE committing the rotation. If key fetch or
@@ -983,6 +998,10 @@ async function handleRefreshTokenGrant(
 		key
 	);
 
+	// Again after the key load: rotating spends the family.
+	if (!liveGrantAdmits(family.resource, client.client_id, request, getConfig)) {
+		return errorResponse(400, 'invalid_grant', RESOURCE_NOT_PERMITTED);
+	}
 	// Rotate only once the new access token is in hand. Only the hash is
 	// written, so a revocation committed meanwhile by a concurrent request
 	// stays in force.
@@ -1186,15 +1205,19 @@ async function handleClientCredentialsGrant(
  * `hookManager` is optional so callers that don't have access to it (e.g.
  * unit tests that go directly to this function) can omit it without error.
  * When present, `onMCPTokenIssued` is fired after every successful mint.
+ *
+ * `getConfig` returns the live config (default: `mcpConfig`); a grant is refused, unspent, if it no
+ * longer admits the grant's resource and client when the code is consumed or the family rotated.
  */
 export async function handleToken(
 	request: Request | undefined,
 	body: any,
 	mcpConfig: MCPConfig,
 	hookManager?: HookManager,
-	logger?: Logger
+	logger?: Logger,
+	getConfig: ConfigSource = () => mcpConfig
 ): Promise<TokenResponse> {
-	const response = await dispatchToken(request, body, mcpConfig, hookManager, logger);
+	const response = await dispatchToken(request, body, mcpConfig, getConfig, hookManager, logger);
 	if (response.status === 401 && /^\s*basic(\s|$)/i.test(getRequestHeader(request?.headers, 'authorization') ?? '')) {
 		response.headers = { ...response.headers, 'WWW-Authenticate': BASIC_CHALLENGE };
 	}
@@ -1205,6 +1228,7 @@ async function dispatchToken(
 	request: Request | undefined,
 	body: any,
 	mcpConfig: MCPConfig,
+	getConfig: ConfigSource,
 	hookManager?: HookManager,
 	logger?: Logger
 ): Promise<TokenResponse> {
@@ -1249,11 +1273,21 @@ async function dispatchToken(
 				auth.client,
 				auth.method,
 				mcpConfig,
+				getConfig,
 				hookManager,
 				logger
 			);
 		}
-		return await handleRefreshTokenGrant(request, body, auth.client, auth.method, mcpConfig, hookManager, logger);
+		return await handleRefreshTokenGrant(
+			request,
+			body,
+			auth.client,
+			auth.method,
+			mcpConfig,
+			getConfig,
+			hookManager,
+			logger
+		);
 	} catch (error) {
 		logger?.error?.(
 			'MCP token: unexpected error during token issuance:',

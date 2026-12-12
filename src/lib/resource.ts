@@ -544,7 +544,8 @@ export class OAuthResource extends Resource {
 				OAuthResource.mcpConfig,
 				OAuthResource.providers,
 				OAuthResource.hookManager ?? undefined,
-				logger
+				logger,
+				() => OAuthResource.mcpConfig
 			);
 		}
 

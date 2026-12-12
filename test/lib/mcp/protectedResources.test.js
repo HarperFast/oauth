@@ -1,8 +1,3 @@
-/**
- * Tests for mcp.additionalResources: config normalization and the lookups the authorize, token,
- * validator, and withMCPAuth paths share.
- */
-
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -186,6 +181,52 @@ describe('resource lookups', () => {
 		assert.ok(resourceOwningPath(resourcePathTable(live), '/app'));
 		live.additionalResources = undefined;
 		assert.equal(resourceOwningPath(resourcePathTable(live), '/app'), undefined);
+	});
+
+	it('applies an allowlist edited in place without a rebuild', () => {
+		const live = normalized([{ resource: APP, clientIds: ['native-app'] }]);
+		const before = findProtectedResource(APP, undefined, live);
+		live.additionalResources[0].clientIds.splice(0, 1, 'other');
+		assert.equal(findProtectedResource(APP, undefined, live), before, 'the table was not rebuilt');
+		assert.equal(resourceAdmitsClient(before, 'native-app'), false);
+		assert.equal(resourceAdmitsClient(before, 'other'), true);
+		assert.equal(grantResourceAdmitsClient(APP, 'native-app', undefined, live), false);
+	});
+
+	it('finds the owner among resources that share a first path segment, few or many', () => {
+		const A = 'https://app.example.com/api/a';
+		const B = 'https://app.example.com/api/b';
+		for (const extra of [0, 12]) {
+			const others = Array.from({ length: extra }, (_, i) => ({
+				resource: `https://app.example.com/x${i}`,
+				clientIds: ['x'],
+			}));
+			const table = resourcePathTable(
+				normalized([...others, { resource: A, clientIds: ['x'] }, { resource: B, clientIds: ['x'] }])
+			);
+			assert.equal(resourceOwningPath(table, '/api/b').target.resource, B, `${extra}`);
+			assert.equal(resourceOwningPath(table, '/api/b/x').target.resource, B, `${extra}`);
+			assert.equal(resourceOwningPath(table, '/api/a/x').target.resource, A, `${extra}`);
+			assert.equal(
+				resourceOwningPath(table, '/x11/y')?.target.resource,
+				extra ? 'https://app.example.com/x11' : undefined
+			);
+			assert.equal(resourceOwningPath(table, '/mcp').target.isDefault, true, `${extra}`);
+			for (const path of ['/api', '/api/c', '/api/bb', '/', '/x1x']) {
+				assert.equal(resourceOwningPath(table, path), undefined, `${extra} ${path}`);
+			}
+		}
+	});
+
+	it('lets a resource whose URI does not parse own every path', () => {
+		const table = resourcePathTable({
+			enabled: true,
+			issuer: ISSUER,
+			additionalResources: [{ resource: 'not a url', clientIds: ['x'] }],
+		});
+		for (const path of ['/', '/anything', '/mcp']) {
+			assert.equal(resourceOwningPath(table, path)?.pathname, null, path);
+		}
 	});
 
 	it('lets an origin-root default resource own no path', () => {

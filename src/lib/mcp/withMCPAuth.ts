@@ -57,6 +57,7 @@ import {
 	resourceOwningPath,
 	resourcePathTable,
 	type ProtectedResource,
+	type ResourceTable,
 } from './protectedResources.ts';
 
 /** Minimal surface MCP token verifiers need from a key source (lets tests inject one). */
@@ -332,6 +333,24 @@ function pathOwned(pathname: string | undefined, routePath: string): boolean {
 	return p.length > path.length && p.charCodeAt(path.length) === 47 && p.startsWith(path);
 }
 
+/** The configured resource a guarded route serves under `cfg`, or why it cannot serve it. */
+function routeAdmission(
+	cfg: MCPConfig | undefined,
+	table: ResourceTable,
+	resource: string,
+	request: Request,
+	routePath: string
+): ProtectedResource | string {
+	if (!cfg?.enabled) return 'MCP authentication is not enabled';
+	const target = findProtectedResource(resource, request as any, cfg, table);
+	if (!target) return 'the resource this route serves is not configured';
+	const owner = resourceOwningPath(table, routePath);
+	if (owner && (owner.target.isDefault ? !target.isDefault : owner.target.resource !== target.resource)) {
+		return "this route is under another resource's path; bind it with withMCPAuth({ resource })";
+	}
+	return target;
+}
+
 /**
  * Wrap an app MCP handler with bearer-token validation. See the module header
  * for registration. The returned listener has the standard Harper
@@ -403,10 +422,13 @@ export function withMCPAuth(handler: HttpListener, options: WithMCPAuthOptions =
 			}
 			const deniedCfg = getConfig() ?? ({} as MCPConfig);
 			const deniedResource = guardedResource(request, deniedCfg);
-			// Point only at a PRM the well-known handler serves: none exists for a resource that is not configured.
-			const challenge = findProtectedResource(deniedResource, request as any, deniedCfg)
-				? `Bearer resource_metadata="${protectedResourceMetadataUrl(request as any, deniedCfg, deniedResource)}"`
-				: 'Bearer';
+			// An additional resource's PRM is served only while it is configured and MCP is enabled. The default
+			// resource is always advertised, as before additional resources existed.
+			const deniedTarget = findProtectedResource(deniedResource, request as any, deniedCfg);
+			const challenge =
+				deniedTarget && (deniedTarget.isDefault || deniedCfg.enabled)
+					? `Bearer resource_metadata="${protectedResourceMetadataUrl(request as any, deniedCfg, deniedResource)}"`
+					: 'Bearer';
 			const defaultResponse = {
 				status: 401,
 				headers: {
@@ -455,17 +477,8 @@ export function withMCPAuth(handler: HttpListener, options: WithMCPAuthOptions =
 
 		const resource = guardedResource(request, cfg);
 		const routePath = fullRequestPathname ?? requestPathname ?? '/';
-		const admission = (activeCfg: MCPConfig | undefined): ProtectedResource | string => {
-			if (!activeCfg?.enabled) return 'MCP authentication is not enabled';
-			const target = findProtectedResource(resource, request as any, activeCfg);
-			if (!target) return 'the resource this route serves is not configured';
-			const owner = resourceOwningPath(resourcePathTable(activeCfg), routePath);
-			if (owner && (owner.target.isDefault ? !target.isDefault : owner.target.resource !== target.resource)) {
-				return "this route is under another resource's path; bind it with withMCPAuth({ resource })";
-			}
-			return target;
-		};
-		const admitted = admission(cfg);
+		const table = resourcePathTable(cfg);
+		const admitted = routeAdmission(cfg, table, resource, request, routePath);
 		if (typeof admitted === 'string') {
 			return deny(admitted);
 		}
@@ -580,7 +593,11 @@ export function withMCPAuth(handler: HttpListener, options: WithMCPAuthOptions =
 		}
 
 		// Re-read: the policy may have changed while verification or the user lookup awaited.
-		const live = admission(getConfig());
+		const liveCfg = getConfig();
+		const live =
+			liveCfg === cfg && liveCfg.enabled && resourcePathTable(liveCfg) === table
+				? admitted
+				: routeAdmission(liveCfg, liveCfg?.enabled ? resourcePathTable(liveCfg) : table, resource, request, routePath);
 		if (typeof live === 'string') {
 			return deny(live);
 		}

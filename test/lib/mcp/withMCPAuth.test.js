@@ -674,6 +674,68 @@ describe('withMCPAuth — resource option (additional protected resources)', () 
 		}
 	});
 
+	it('applies an allowlist edited in place while the user lookup awaits, cold and warm', async () => {
+		const live = appConfig();
+		const ids = live.additionalResources[0].clientIds;
+		let delist = false;
+		const getUser = async () => {
+			if (delist) ids.splice(0, ids.length, 'someone-else');
+			return { username: 'alice', role: { permission: {} } };
+		};
+		for (const warm of [false, true]) {
+			ids.splice(0, ids.length, 'native-app');
+			delist = false;
+			const { handler, calls } = spyHandler();
+			const wrapped = withMCPAuth(handler, appOpts({ getConfig: () => live, getUser }));
+			const token = appToken();
+			if (warm) assert.equal((await wrapped(req(`Bearer ${token}`, { pathname: '/app/x' }), NEXT)).status, 200);
+			delist = true;
+			const res = await wrapped(req(`Bearer ${token}`, { pathname: '/app/x' }), NEXT);
+			assert.equal(res.status, 401, warm ? 'warm' : 'cold');
+			assert.equal(calls.length, warm ? 1 : 0);
+		}
+	});
+
+	it('applies a config swapped while the user lookup awaits on a warm token', async () => {
+		let current = appConfig();
+		let swap = false;
+		const keys = [key];
+		const { handler, calls } = spyHandler();
+		const wrapped = withMCPAuth(
+			handler,
+			appOpts({
+				getConfig: () => current,
+				keyStore: {
+					async getAllPublicKeys() {
+						return keys;
+					},
+				},
+				getUser: async () => {
+					if (swap) current = appConfig(['someone-else']);
+					return { username: 'alice', role: { permission: {} } };
+				},
+			})
+		);
+		const token = appToken();
+		assert.equal((await wrapped(req(`Bearer ${token}`, { pathname: '/app/x' }), NEXT)).status, 200);
+		// Only the memo can still verify the token now.
+		keys[0] = makeKey();
+		swap = true;
+		const res = await wrapped(req(`Bearer ${token}`, { pathname: '/app/x' }), NEXT);
+		assert.equal(res.status, 401);
+		assert.match(JSON.parse(res.body).error_description, /client is not permitted/);
+		assert.equal(calls.length, 1);
+	});
+
+	it("advertises no additional resource's PRM while MCP is disabled", async () => {
+		const { handler, calls } = spyHandler();
+		const wrapped = withMCPAuth(handler, appOpts({ getConfig: () => ({ ...appConfig(), enabled: false }) }));
+		const res = await wrapped(req(undefined, { pathname: '/app/x' }), NEXT);
+		assert.equal(res.status, 401);
+		assert.equal(res.headers['WWW-Authenticate'], 'Bearer');
+		assert.equal(calls.length, 0);
+	});
+
 	it("denies a route bound to one resource but mounted under another's path", async () => {
 		const { handler, calls } = spyHandler();
 		const unbound = withMCPAuth(handler, opts({ getConfig: () => appConfig() }));

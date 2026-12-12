@@ -11,12 +11,10 @@ interface HarperRequest {
 
 export interface ProtectedResource {
 	resource: string;
-	/** The default resource admits every client; an additional resource only `clientIds`. */
 	isDefault: boolean;
-	clientIds: ReadonlySet<string>;
+	/** Read at each check, so an allowlist edited in place applies at once. */
+	entry: { clientIds?: unknown } | undefined;
 }
-
-const NO_CLIENTS: ReadonlySet<string> = new Set();
 
 /**
  * The configured resource with exactly this URI, or undefined. Additional resources are matched
@@ -25,28 +23,25 @@ const NO_CLIENTS: ReadonlySet<string> = new Set();
 export function findProtectedResource(
 	resource: unknown,
 	request: HarperRequest | undefined,
-	mcpConfig: MCPConfig
+	mcpConfig: MCPConfig,
+	table: ResourceTable = resourcePathTable(mcpConfig)
 ): ProtectedResource | undefined {
 	if (typeof resource !== 'string') return undefined;
-	for (const { target } of resourcePathTable(mcpConfig)) {
-		if (target.resource === resource) return target;
-	}
+	const target = table.byResource.get(resource);
+	if (target) return target;
 	// Without mcp.issuer or mcp.resource the default resource depends on the request host.
 	return resource === resolveResource(request ?? {}, mcpConfig)
-		? { resource, isDefault: true, clientIds: NO_CLIENTS }
+		? { resource, isDefault: true, entry: undefined }
 		: undefined;
 }
 
-export function resourceAdmitsClient(target: ProtectedResource, clientId: string): boolean {
-	return target.isDefault || target.clientIds.has(clientId);
+export function resourceAdmitsClient(target: ProtectedResource, clientId: unknown): boolean {
+	if (target.isDefault) return true;
+	const clientIds = target.entry?.clientIds;
+	return typeof clientId === 'string' && Array.isArray(clientIds) && clientIds.includes(clientId);
 }
 
-/**
- * Whether a code or refresh family bound to `resource` may still be redeemed by `clientId`: only
- * while that resource is configured and admits the client, so removing a resource or delisting a
- * client ends its grants. A grant with no recorded resource predates resource binding and is left
- * to the signing path, which refuses it.
- */
+/** A grant with no recorded resource predates resource binding; the signing path refuses it. */
 export function grantResourceAdmitsClient(
 	resource: unknown,
 	clientId: string,
@@ -65,23 +60,33 @@ export interface ResourcePath {
 	prefix: string | undefined;
 }
 
-interface ResourcePathTableEntry {
+export interface ResourceTable {
+	entries: readonly ResourcePath[];
+	byResource: ReadonlyMap<string, ProtectedResource>;
+	/** Entries that own a path; scanned directly while there are few of them. */
+	pathOwners: readonly ResourcePath[];
+	/** Path owners by the first segment of their path, the only segment a request path must share. */
+	byFirstSegment: ReadonlyMap<string, readonly ResourcePath[]>;
+	ownsEveryPath: ResourcePath | undefined;
+}
+
+interface CachedResourceTable {
 	resource: unknown;
 	issuer: unknown;
 	additional: unknown;
-	table: readonly ResourcePath[];
+	table: ResourceTable;
 }
 
-const resourcePathTables = new WeakMap<MCPConfig, ResourcePathTableEntry>();
+const resourceTables = new WeakMap<MCPConfig, CachedResourceTable>();
 
 /**
- * Every configured resource with the path it owns, additional resources first (as in
- * {@link findProtectedResource}). Built once per config object and rebuilt when its resource inputs
- * change. The default resource is resolved without a request, so with no `mcp.issuer` its URI is a
+ * Every configured resource with the path it owns, additional resources first. Cached per config
+ * object and rebuilt when `mcp.resource`, `mcp.issuer` or the `mcp.additionalResources` list is
+ * replaced. The default resource is resolved without a request, so with no `mcp.issuer` its URI is a
  * placeholder origin; only its path and `isDefault` are meaningful then.
  */
-export function resourcePathTable(mcpConfig: MCPConfig): readonly ResourcePath[] {
-	const cached = resourcePathTables.get(mcpConfig);
+export function resourcePathTable(mcpConfig: MCPConfig): ResourceTable {
+	const cached = resourceTables.get(mcpConfig);
 	if (
 		cached &&
 		cached.resource === mcpConfig.resource &&
@@ -93,22 +98,38 @@ export function resourcePathTable(mcpConfig: MCPConfig): readonly ResourcePath[]
 	const targets: ProtectedResource[] = [];
 	const list: unknown = mcpConfig.additionalResources;
 	if (Array.isArray(list)) {
-		// Read defensively: config that bypassed normalization (an injected getConfig) admits no
-		// client through a malformed entry.
 		for (const entry of list) {
-			if (typeof entry?.resource !== 'string') continue;
-			const ids = Array.isArray(entry.clientIds)
-				? entry.clientIds.filter((id: unknown): id is string => typeof id === 'string')
-				: [];
-			targets.push({ resource: entry.resource, isDefault: false, clientIds: new Set(ids) });
+			if (typeof entry?.resource === 'string') targets.push({ resource: entry.resource, isDefault: false, entry });
 		}
 	}
-	targets.push({ resource: resolveResource({}, mcpConfig), isDefault: true, clientIds: NO_CLIENTS });
-	const table = targets.map((target): ResourcePath => {
+	targets.push({ resource: resolveResource({}, mcpConfig), isDefault: true, entry: undefined });
+
+	const entries: ResourcePath[] = [];
+	const byResource = new Map<string, ProtectedResource>();
+	const pathOwners: ResourcePath[] = [];
+	const byFirstSegment = new Map<string, ResourcePath[]>();
+	let ownsEveryPath: ResourcePath | undefined;
+	for (const target of targets) {
 		const pathname = resourcePathname(target.resource);
-		return { target, pathname, prefix: pathname && pathname !== '/' ? `${pathname}/` : undefined };
-	});
-	resourcePathTables.set(mcpConfig, {
+		const entry: ResourcePath = {
+			target,
+			pathname,
+			prefix: pathname && pathname !== '/' ? `${pathname}/` : undefined,
+		};
+		entries.push(entry);
+		if (!byResource.has(target.resource)) byResource.set(target.resource, target);
+		if (pathname === null) {
+			ownsEveryPath ??= entry;
+		} else if (entry.prefix !== undefined) {
+			pathOwners.push(entry);
+			const segment = firstSegment(pathname);
+			const bucket = byFirstSegment.get(segment);
+			if (bucket) bucket.push(entry);
+			else byFirstSegment.set(segment, [entry]);
+		}
+	}
+	const table: ResourceTable = { entries, byResource, pathOwners, byFirstSegment, ownsEveryPath };
+	resourceTables.set(mcpConfig, {
 		resource: mcpConfig.resource,
 		issuer: mcpConfig.issuer,
 		additional: mcpConfig.additionalResources,
@@ -117,19 +138,26 @@ export function resourcePathTable(mcpConfig: MCPConfig): readonly ResourcePath[]
 	return table;
 }
 
-/**
- * The resource whose path owns request path `path`, if any. An origin-root resource owns nothing, so
- * a token is never a credential for every route.
- */
-export function resourceOwningPath(table: readonly ResourcePath[], path: string): ResourcePath | undefined {
-	for (const entry of table) {
-		if (entry.pathname === null) return entry;
-		if (entry.prefix !== undefined && (path === entry.pathname || path.startsWith(entry.prefix))) return entry;
+/** Below this many path owners a scan is cheaper than cutting out and hashing the first segment. */
+const SCAN_LIMIT = 8;
+
+function firstSegment(path: string): string {
+	const end = path.indexOf('/', 1);
+	return end === -1 ? path : path.slice(0, end);
+}
+
+/** An origin-root resource owns no path, so no token is a credential for every route. */
+export function resourceOwningPath(table: ResourceTable, path: string): ResourcePath | undefined {
+	if (table.ownsEveryPath) return table.ownsEveryPath;
+	const candidates =
+		table.pathOwners.length <= SCAN_LIMIT ? table.pathOwners : table.byFirstSegment.get(firstSegment(path));
+	if (!candidates) return undefined;
+	for (const entry of candidates) {
+		if (path === entry.pathname || path.startsWith(entry.prefix!)) return entry;
 	}
 	return undefined;
 }
 
-/** A resource URI's path without one trailing slash (`/` for the origin root), or null if unparseable. */
 export function resourcePathname(resource: string): string | null {
 	try {
 		const { pathname } = new URL(resource);
@@ -140,7 +168,6 @@ export function resourcePathname(resource: string): string | null {
 	}
 }
 
-/** `path` is `owner` or a segment-bounded sub-path of it (`/app` owns `/app/x`, not `/apps`). */
 export function pathWithin(path: string, owner: string): boolean {
 	return (
 		path === owner || (path.length > owner.length && path.charCodeAt(owner.length) === 47 && path.startsWith(owner))
