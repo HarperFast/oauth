@@ -2932,7 +2932,6 @@ describe('OAuth Handlers', () => {
 
 		const MCP_CONFIG = {
 			issuer: 'https://as.example.com',
-			// The resource the states below were authorized for: a code is minted only for a configured one.
 			resource: 'https://app.example.com/mcp',
 			enabled: true,
 		};
@@ -3088,6 +3087,50 @@ describe('OAuth Handlers', () => {
 			assert.equal(url.searchParams.get('state'), MCP_STATE.clientState);
 			assert.ok(url.searchParams.get('iss'), 'iss required on MCP error redirects (RFC 9207)');
 			assert.equal(storedAuthCodes.size, 0, 'no auth code must be minted');
+		});
+
+		it('re-reads the live MCP config after the upstream exchange and onLogin, before minting a code', async () => {
+			// No mapped user takes the roleless (quarantine) branch; a mapped one the regular branch.
+			for (const hookData of [{}, { user: 'internal-user-id-42' }]) {
+				let live = MCP_CONFIG;
+				mockHookManager.callOnLogin = createMockFn(async () => {
+					live = { ...MCP_CONFIG, resource: 'https://app.example.com/other' };
+					return hookData;
+				});
+				const result = await handleCallback(
+					mockRequest,
+					mockTarget,
+					mockProvider,
+					mockConfig,
+					mockHookManager,
+					'test-provider',
+					{ mcpConfig: MCP_CONFIG, getMCPConfig: () => live, logger: mockLogger }
+				);
+				assert.equal(new URL(result.headers.Location).searchParams.get('error'), 'invalid_target', hookData.user);
+			}
+			assert.equal(storedAuthCodes.size, 0, 'no auth code must be minted');
+		});
+
+		it('OAuthResource hands the callback the live MCP config, so a reload during onLogin mints no code', async () => {
+			const { OAuthResource } = await import('../../dist/lib/resource.js');
+			const hookManager = {
+				...mockHookManager,
+				callOnLogin: createMockFn(async () => {
+					OAuthResource.mcpConfig = { ...MCP_CONFIG, resource: 'https://app.example.com/other' };
+					return {};
+				}),
+			};
+			try {
+				const providers = { 'test-provider': { provider: mockProvider, config: mockConfig } };
+				OAuthResource.configure(providers, false, hookManager, {}, mockLogger, undefined, MCP_CONFIG);
+				const resource = new OAuthResource();
+				resource.getContext = () => mockRequest;
+				const result = await resource.get({ id: 'test-provider/callback', get: mockTarget.get });
+				assert.equal(new URL(result.headers.Location).searchParams.get('error'), 'invalid_target');
+				assert.equal(storedAuthCodes.size, 0, 'no auth code must be minted');
+			} finally {
+				OAuthResource.reset();
+			}
 		});
 
 		it('onLogin needs_confirmation → access_denied to MCP client (interactive step not possible) (#174)', async () => {

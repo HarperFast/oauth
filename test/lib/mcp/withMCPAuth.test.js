@@ -611,10 +611,32 @@ describe('withMCPAuth — resource option (additional protected resources)', () 
 	const appToken = (overrides = {}) => mint({ audience: APP, clientId: 'native-app', ...overrides });
 	const appOpts = (extra = {}) => opts({ getConfig: () => appConfig(), resource: APP, ...extra });
 
-	it('rejects a non-string or empty resource at wrap time', () => {
-		for (const resource of ['', 42, null]) {
+	it('rejects a resource that is neither a string nor unset at wrap time', () => {
+		for (const resource of [42, {}, true]) {
 			assert.throws(() => withMCPAuth(spyHandler().handler, opts({ resource })), TypeError);
 		}
+	});
+
+	it('denies every request when resource is passed but unset, as process.env.X is when X is unset', async () => {
+		// The app's additional resource was skipped (its variable unset), so nothing owns /app.
+		for (const resource of [undefined, null, '', '   ', '${APP_RESOURCE}']) {
+			const { handler, calls } = spyHandler();
+			const wrapped = withMCPAuth(handler, opts({ resource }));
+			for (const authorization of [`Bearer ${mint()}`, undefined]) {
+				const res = await wrapped(req(authorization, { pathname: '/app/x' }), NEXT);
+				assert.equal(res.status, 401, JSON.stringify(resource));
+				assert.equal(res.headers['WWW-Authenticate'], 'Bearer');
+				assert.equal(JSON.parse(res.body).error_description, 'the resource this route serves is not configured');
+			}
+			assert.equal(calls.length, 0);
+		}
+	});
+
+	it('guards the default resource when the resource option is omitted', async () => {
+		const { handler, calls } = spyHandler();
+		const res = await withMCPAuth(handler, opts())(req(`Bearer ${mint()}`, { pathname: '/app/x' }), NEXT);
+		assert.equal(res.status, 200);
+		assert.equal(calls[0].request.mcp.aud, RESOURCE);
 	});
 
 	it("serves a listed client's token for the guarded resource", async () => {

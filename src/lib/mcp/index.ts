@@ -44,7 +44,8 @@ export type { WithMCPAuthOptions } from './withMCPAuth.ts';
  *
  * `hookManager` is forwarded to `handleToken` so `onMCPTokenIssued` fires
  * on successful token issuance. `getConfig` returns the live config, which
- * the token endpoint re-reads before it spends a grant.
+ * the token endpoint re-reads before it spends a grant and session consent
+ * before it mints a code.
  */
 export async function handleMCPPost(
 	action: string,
@@ -70,7 +71,7 @@ export async function handleMCPPost(
 
 	if (action === 'confirm') {
 		if (mcpConfig.sessionLogin) {
-			return handleSessionConsentConfirm(request, body, mcpConfig, hookManager, logger);
+			return handleSessionConsentConfirm(request, body, mcpConfig, hookManager, logger, getConfig);
 		}
 		return handleAuthorizeConfirm(request, body, mcpConfig, providers, logger);
 	}

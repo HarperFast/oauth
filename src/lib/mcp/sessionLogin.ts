@@ -258,7 +258,8 @@ export async function handleSessionConsentConfirm(
 	body: any,
 	mcpConfig: MCPConfig,
 	hookManager: HookManager | undefined,
-	logger?: Logger
+	logger?: Logger,
+	getConfig: () => MCPConfig | undefined = () => mcpConfig
 ): Promise<Redirect | ErrorJSON> {
 	if (!mcpConfig.sessionLogin) {
 		return errorJson(400, 'invalid_request', 'Session sign-in is not enabled');
@@ -304,7 +305,8 @@ export async function handleSessionConsentConfirm(
 		logger?.info?.(`MCP session confirm: user denied client=${consent.clientId}`);
 		return clientRedirect(request, mcpConfig, consent.state, 'access_denied', 'The user denied the request');
 	}
-	if (!grantResourceAdmitsClient(consent.state.resource, consent.clientId, request as any, mcpConfig)) {
+	const live = getConfig();
+	if (!live?.enabled || !grantResourceAdmitsClient(consent.state.resource, consent.clientId, request as any, live)) {
 		logger?.warn?.(`MCP session confirm: resource is no longer available to client=${consent.clientId}`);
 		return clientRedirect(
 			request,
@@ -337,5 +339,5 @@ export async function handleSessionConsentConfirm(
 			verdict.description ?? 'This account cannot authorize the client'
 		);
 	}
-	return handleMCPCallback(request, consent.state, user, mcpConfig, logger);
+	return handleMCPCallback(request, consent.state, user, mcpConfig, logger, getConfig);
 }

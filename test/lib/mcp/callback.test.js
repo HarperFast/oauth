@@ -27,7 +27,6 @@ const SAMPLE_USER_ID = 'alice@example.com';
 
 const SAMPLE_MCP_CONFIG = {
 	issuer: 'https://as.example.com',
-	// The resource the states below were authorized for: a code is minted only for a configured one.
 	resource: 'https://app.example.com/mcp',
 	enabled: true,
 };
@@ -83,6 +82,38 @@ describe('handleMCPCallback', () => {
 		assert.equal(record.scope, SAMPLE_MCP_STATE.scope);
 		// created_at is Harper-managed (@createdTime), not hand-written.
 		assert.equal(record.created_at, undefined);
+	});
+
+	it('checks the live config, not the one captured when the flow started, just before minting', async () => {
+		for (const live of [
+			undefined,
+			{ ...SAMPLE_MCP_CONFIG, enabled: false },
+			{ ...SAMPLE_MCP_CONFIG, resource: 'https://app.example.com/other' },
+		]) {
+			const response = await handleMCPCallback(
+				SAMPLE_REQUEST,
+				SAMPLE_MCP_STATE,
+				SAMPLE_USER_ID,
+				SAMPLE_MCP_CONFIG,
+				undefined,
+				() => live
+			);
+			assert.equal(
+				new URL(response.headers.Location).searchParams.get('error'),
+				'invalid_target',
+				JSON.stringify(live)
+			);
+		}
+		assert.equal(storedRecords.size, 0);
+		const minted = await handleMCPCallback(
+			SAMPLE_REQUEST,
+			SAMPLE_MCP_STATE,
+			SAMPLE_USER_ID,
+			{ ...SAMPLE_MCP_CONFIG, resource: 'https://app.example.com/other' },
+			undefined,
+			() => SAMPLE_MCP_CONFIG
+		);
+		assert.ok(new URL(minted.headers.Location).searchParams.get('code'));
 	});
 
 	it('redirects to the client redirect_uri with code and echoed state', async () => {

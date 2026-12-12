@@ -97,6 +97,27 @@ describe('normalizeAdditionalResources', () => {
 		);
 	});
 
+	it('validates the clientIds of an entry whose resource is unset', () => {
+		for (const clientIds of [undefined, [], ['${IOS_CLIENT_ID}'], [7]]) {
+			assert.throws(
+				() => normalized([{ resource: '${APP_RESOURCE}', clientIds }]),
+				/additionalResources\[0\]\.clientIds/,
+				JSON.stringify(clientIds)
+			);
+		}
+	});
+
+	it('freezes the normalized list and its entries, leaving each clientIds list editable', () => {
+		const cfg = normalized([{ resource: APP, clientIds: ['a'] }]);
+		const [entry] = cfg.additionalResources;
+		assert.throws(() => cfg.additionalResources.push({ resource: `${ISSUER}/b`, clientIds: ['b'] }), TypeError);
+		assert.throws(() => {
+			entry.resource = `${ISSUER}/b`;
+		}, TypeError);
+		entry.clientIds.push('b');
+		assert.deepEqual(entry.clientIds, ['a', 'b']);
+	});
+
 	it('does not echo credentials from a rejected resource', () => {
 		assert.throws(
 			() => normalized([{ resource: 'https://user:hunter2@app.example.com/app', clientIds: ['a'] }]),
@@ -255,6 +276,16 @@ describe('resource lookups', () => {
 				assert.equal(resourceOwningPath(table, path), undefined, `${extra} ${path}`);
 			}
 		}
+	});
+
+	it('keeps the placeholder default URI out of the lookup when neither mcp.issuer nor mcp.resource is set', () => {
+		const cfg = { enabled: true };
+		const table = resourcePathTable(cfg);
+		const placeholder = table.entries.find((entry) => entry.target.isDefault).target.resource;
+		const request = { host: 'app.example.com', headers: {} };
+		assert.equal(findProtectedResource(placeholder, request, cfg), undefined, placeholder);
+		assert.equal(findProtectedResource('https://app.example.com/mcp', request, cfg)?.isDefault, true);
+		assert.equal(resourceOwningPath(table, '/mcp/x')?.target.isDefault, true, 'its path still counts');
 	});
 
 	it('lets a resource whose URI does not parse own every path', () => {

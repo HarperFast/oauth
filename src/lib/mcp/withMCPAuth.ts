@@ -51,6 +51,7 @@ import { verifyAccessTokenWithKeySet } from './tokenIssuer.ts';
 import { protectedResourceMetadataUrl, resolveIssuer, resolveResource } from './wellKnown.ts';
 import { emitMCPAuditEvent, type MCPTokenRejectedAuditPayload } from './audit.ts';
 import { getRequestHeader } from '../requestHeaders.ts';
+import { isUnsetConfigValue } from '../envPlaceholder.ts';
 import {
 	findProtectedResource,
 	resourceAdmitsClient,
@@ -206,7 +207,9 @@ export interface WithMCPAuthOptions {
 	 * The configured protected resource this route serves: `mcp.resource` (the default) or one of
 	 * `mcp.additionalResources`. Tokens must carry it as `aud`; for an additional resource the
 	 * token's client must still be listed. A resource that is not configured, or a request path that
-	 * another configured resource owns, denies every request.
+	 * another configured resource owns, denies every request. Omit the option to guard the default
+	 * resource; passed as `undefined`, `null`, blank or an unset `${VAR}` (as `process.env.X` is when X is
+	 * unset), it names no resource and the route denies every request.
 	 */
 	resource?: string;
 	/**
@@ -333,7 +336,6 @@ function pathOwned(pathname: string | undefined, routePath: string): boolean {
 	return p.length > path.length && p.charCodeAt(path.length) === 47 && p.startsWith(path);
 }
 
-/** The configured resource a guarded route serves under `cfg`, or why it cannot serve it. */
 function routeAdmission(
 	cfg: MCPConfig | undefined,
 	table: ResourceTable,
@@ -363,11 +365,15 @@ export function withMCPAuth(handler: HttpListener, options: WithMCPAuthOptions =
 	}
 
 	const { path, onAuthError } = options;
-	if (options.resource !== undefined && (typeof options.resource !== 'string' || !options.resource)) {
-		throw new TypeError('withMCPAuth: resource must be a non-empty resource URI');
+	const resourceUnset =
+		Object.prototype.hasOwnProperty.call(options, 'resource') &&
+		(options.resource == null || isUnsetConfigValue(options.resource));
+	if (!resourceUnset && options.resource !== undefined && typeof options.resource !== 'string') {
+		throw new TypeError('withMCPAuth: resource must be a resource URI string');
 	}
+	// '' names no configured resource, so admission and the challenge fail closed for an unset one.
 	const guardedResource = (request: Request, cfg: MCPConfig): string =>
-		options.resource ?? resolveResource(request as any, cfg);
+		resourceUnset ? '' : (options.resource ?? resolveResource(request as any, cfg));
 	const getConfig = options.getConfig ?? (() => OAuthResource.mcpConfig);
 	let defaultKeyStore: MCPKeyStore | undefined;
 	const verifiedTokenMemo = new Map<string, VerifiedTokenMemoEntry>();
@@ -466,6 +472,9 @@ export function withMCPAuth(handler: HttpListener, options: WithMCPAuthOptions =
 		// disabled or unconfigured.
 		if (!cfg?.enabled) {
 			return deny('MCP authentication is not enabled');
+		}
+		if (resourceUnset) {
+			return deny('the resource this route serves is not configured');
 		}
 
 		const token = extractBearerToken(request.headers);

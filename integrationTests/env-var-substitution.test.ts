@@ -1,12 +1,4 @@
-/**
- * Verifies that ${VAR} placeholders in the OAuth plugin's provider config
- * are substituted with values from process.env when the plugin loads under
- * Harper v5. Boots a real Harper instance with the OAuth plugin installed
- * (via npm pack into the fixture) and asserts the substituted client_id
- * appears on the authorization redirect, and that an MCP additional resource
- * and static client whose variables are unset or empty are skipped rather
- * than stopping the plugin from loading.
- */
+/** ${VAR} placeholders in the plugin config, set, empty and unset, under a real Harper with the packed plugin. */
 import { suite, test, before, after } from 'node:test';
 import { strictEqual } from 'node:assert/strict';
 import { join, dirname } from 'node:path';

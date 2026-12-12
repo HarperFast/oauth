@@ -75,9 +75,10 @@ export interface MCPConfig {
 	resource?: string;
 	/**
 	 * Protected resources besides `resource`, each on its own path and limited to the clients it
-	 * lists. Normalized at load: canonical http(s) URIs with non-root, non-overlapping paths.
+	 * lists. Normalized at load into a frozen list of canonical http(s) URIs with non-root,
+	 * non-overlapping paths: replace the list to change a resource; a `clientIds` list may be edited in place.
 	 */
-	additionalResources?: MCPAdditionalResourceConfig[];
+	additionalResources?: readonly MCPAdditionalResourceConfig[];
 	/** First-party public clients registered in configuration; resolved ahead of CIMD and DCR. */
 	staticClients?: MCPStaticClientConfig[];
 	/**
@@ -171,12 +172,11 @@ export interface MCPConfig {
 	clientCredentials?: MCPClientCredentialsConfig;
 }
 
-/** An entry of `mcp.additionalResources`. */
 export interface MCPAdditionalResourceConfig {
 	/** Canonical resource URI: the `aud` of its tokens and the `resource` clients request. */
-	resource: string;
+	readonly resource: string;
 	/** The only clients that may obtain tokens for this resource. */
-	clientIds: string[];
+	readonly clientIds: string[];
 }
 
 /** An entry of `mcp.staticClients`: a public client (PKCE, no secret). */

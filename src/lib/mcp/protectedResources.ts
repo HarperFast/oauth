@@ -63,9 +63,7 @@ export interface ResourcePath {
 export interface ResourceTable {
 	entries: readonly ResourcePath[];
 	byResource: ReadonlyMap<string, ProtectedResource>;
-	/** Entries that own a path; scanned directly while there are few of them. */
 	pathOwners: readonly ResourcePath[];
-	/** Path owners by the first segment of their path, the only segment a request path must share. */
 	byFirstSegment: ReadonlyMap<string, readonly ResourcePath[]>;
 	ownsEveryPath: ResourcePath | undefined;
 }
@@ -82,8 +80,8 @@ const resourceTables = new WeakMap<MCPConfig, CachedResourceTable>();
 /**
  * Every configured resource with the path it owns, additional resources first. Cached per config
  * object and rebuilt when `mcp.resource`, `mcp.issuer` or the `mcp.additionalResources` list is
- * replaced. The default resource is resolved without a request, so with no `mcp.issuer` its URI is a
- * placeholder origin; only its path and `isDefault` are meaningful then.
+ * replaced. The default resource is resolved without a request, so with neither `mcp.issuer` nor
+ * `mcp.resource` its URI is a placeholder origin: it is left out of `byResource`, and only its path counts.
  */
 export function resourcePathTable(mcpConfig: MCPConfig): ResourceTable {
 	const cached = resourceTables.get(mcpConfig);
@@ -102,7 +100,13 @@ export function resourcePathTable(mcpConfig: MCPConfig): ResourceTable {
 			if (typeof entry?.resource === 'string') targets.push({ resource: entry.resource, isDefault: false, entry });
 		}
 	}
-	targets.push({ resource: resolveResource({}, mcpConfig), isDefault: true, entry: undefined });
+	const defaultTarget: ProtectedResource = {
+		resource: resolveResource({}, mcpConfig),
+		isDefault: true,
+		entry: undefined,
+	};
+	targets.push(defaultTarget);
+	const defaultIsPinned = Boolean(mcpConfig.resource || mcpConfig.issuer);
 
 	const entries: ResourcePath[] = [];
 	const byResource = new Map<string, ProtectedResource>();
@@ -117,7 +121,9 @@ export function resourcePathTable(mcpConfig: MCPConfig): ResourceTable {
 			prefix: pathname && pathname !== '/' ? `${pathname}/` : undefined,
 		};
 		entries.push(entry);
-		if (!byResource.has(target.resource)) byResource.set(target.resource, target);
+		if (!byResource.has(target.resource) && (target !== defaultTarget || defaultIsPinned)) {
+			byResource.set(target.resource, target);
+		}
 		if (pathname === null) {
 			ownsEveryPath ??= entry;
 		} else if (entry.prefix !== undefined) {
@@ -185,7 +191,8 @@ function describe(value: unknown): string {
  * path or another entry's (compared by path alone, since the core Bearer validator only sees the
  * request path), and a non-empty `clientIds` list. Throws naming the offending key, except that an
  * entry whose `resource` is blank or an unset `${VAR}` is skipped with a warning: it is not
- * configured, claims no path, and no token can name it.
+ * configured, claims no path, and no token can name it. The list and its entries are frozen, because
+ * lookups are cached per list; a `clientIds` list is read at each check and may be edited in place.
  */
 export function normalizeAdditionalResources(mcpConfig: MCPConfig, logger?: Logger): void {
 	const raw: unknown = mcpConfig.additionalResources;
@@ -207,6 +214,16 @@ export function normalizeAdditionalResources(mcpConfig: MCPConfig, logger?: Logg
 			throw new Error(`${key} must be a mapping with resource and clientIds`);
 		}
 		const { resource, clientIds } = entry as { resource?: unknown; clientIds?: unknown };
+		const ids: unknown[] = Array.isArray(clientIds) ? clientIds : clientIds === undefined ? [] : [clientIds];
+		const normalizedIds = ids.map((id) => {
+			if (typeof id !== 'string' || !id.trim() || isUnresolvedEnvPlaceholder(id)) {
+				throw new Error(`${key}.clientIds entries must be client_id strings (got: ${describe(id)})`);
+			}
+			return id.trim();
+		});
+		if (normalizedIds.length === 0) {
+			throw new Error(`${key}.clientIds must list at least one client_id allowed to obtain tokens for it`);
+		}
 		if (isUnsetConfigValue(resource)) {
 			logger?.warn?.(
 				`OAuth: ${key}.resource is not set (got ${JSON.stringify(resource)}); skipping that entry, so no ` +
@@ -252,18 +269,7 @@ export function normalizeAdditionalResources(mcpConfig: MCPConfig, logger?: Logg
 			throw new Error(`${key}.resource path ${path} overlaps ${overlap.key}'s path ${overlap.path}`);
 		}
 		claimed.push({ path, key: `${key}.resource` });
-
-		const ids: unknown[] = Array.isArray(clientIds) ? clientIds : clientIds === undefined ? [] : [clientIds];
-		const normalizedIds = ids.map((id) => {
-			if (typeof id !== 'string' || !id.trim() || isUnresolvedEnvPlaceholder(id)) {
-				throw new Error(`${key}.clientIds entries must be client_id strings (got: ${describe(id)})`);
-			}
-			return id.trim();
-		});
-		if (normalizedIds.length === 0) {
-			throw new Error(`${key}.clientIds must list at least one client_id allowed to obtain tokens for it`);
-		}
-		normalized.push({ resource: url.href, clientIds: normalizedIds });
+		normalized.push(Object.freeze({ resource: url.href, clientIds: normalizedIds }));
 	});
-	mcpConfig.additionalResources = normalized;
+	mcpConfig.additionalResources = Object.freeze(normalized);
 }

@@ -473,6 +473,7 @@ export class OAuthResource extends Resource {
 			case 'callback':
 				return handleCallback(request, target, provider, config, hookManager, providerName, {
 					mcpConfig: OAuthResource.mcpConfig,
+					getMCPConfig: () => OAuthResource.mcpConfig,
 					logger,
 					allowUnverifiedClaimInheritance: OAuthResource.allowUnverifiedClaimInheritance,
 					handoffOrigins: () => OAuthResource.handoffOrigins,

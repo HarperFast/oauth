@@ -448,9 +448,12 @@ resource and the other entries. A value that is set but malformed still stops th
 do an empty `redirectUris` list and an unset `clientId` or `clientIds` entry.
 
 The plugin expands `${VAR}` only when it is the whole value. In a list, write it in block style
-(`- ${VAR}`) or quote it (`["${VAR}"]`): YAML cannot parse an unquoted `${VAR}` inside `[...]`. And when
-an app reads the same variable for `withMCPAuth(handler, { resource })`, it must not pass it through
-unset: `resource: undefined` guards the default resource, not nothing.
+(`- ${VAR}`) or quote it (`["${VAR}"]`): YAML cannot parse an unquoted `${VAR}` inside `[...]`.
+
+An app can guard its routes with the same variable, as
+`withMCPAuth(handler, { resource: process.env.APP_RESOURCE })`. A `resource` passed as `undefined`,
+`null`, blank or an unset `${VAR}` names no resource, so the route denies every request with `401` and a
+bare `Bearer` challenge. Leave the option out to guard the default resource.
 
 ### Rolling out
 
@@ -458,6 +461,24 @@ Deploy a version that understands these keys to every node before adding them to
 ignores them: it answers the static client with `invalid_client`, serves no PRM for the new resource, and
 leaves its path to other authentication. Removing a client or a resource takes effect on each node as it
 loads the new config.
+
+### Performance
+
+A resource is looked up by URI in a map. The path that owns a request is found by a scan while there are
+eight path owners or fewer, and through an index on the first path segment above that, so the cost stays
+flat as resources are added. Nanoseconds per call, median of 7 runs on an Apple M4 with Node 22.20, three
+rounds alternated with v2.12.0 (which has no additional resources, so its count makes no difference):
+
+| Additional resources | Validator, non-MCP route | Validator, default-resource token | `withMCPAuth`, warm token memo |
+| -------------------- | ------------------------ | --------------------------------- | ------------------------------ |
+| v2.12.0              | 26–33                    | 246–290                           | 1298–1376                      |
+| 0                    | 26–27                    | 257–274                           | 1338–1384                      |
+| 1                    | 40–41                    | 293–301                           | 1345–1396                      |
+| 20                   | 50–56                    | 287–292                           | 1344–1403                      |
+| 100                  | 49–55                    | 288–295                           | 1357–1416                      |
+
+To reproduce, run `npm run build && node --import ./test/helpers/harper-mock.mjs benchmarks/protected-resources.mjs`.
+Set `BENCH_ROOT` to another built checkout to time that build instead.
 
 ## Native `/mcp` integration & the `withMCPAuth` wrapper
 

@@ -118,14 +118,16 @@ describe('mcp.sessionLogin', () => {
 		return handleAuthorize(request(options), target(QUERY), CONFIG, {}, undefined, manager);
 	}
 
-	function confirm(token, decision = 'approve', options = {}, manager = hooks(), config = CONFIG) {
+	function confirm(token, decision = 'approve', options = {}, manager = hooks(), config = CONFIG, getConfig) {
 		return handleMCPPost(
 			'confirm',
 			request({ origin: ISSUER, ...options }),
 			{ consent_token: token, decision },
 			config,
 			{},
-			manager
+			manager,
+			undefined,
+			getConfig
 		);
 	}
 
@@ -305,6 +307,44 @@ describe('mcp.sessionLogin', () => {
 			const response = await confirm(consentTokenOf(page), 'approve', {}, manager, appConfig(['someone-else']));
 			assert.equal(new URL(response.headers.Location).searchParams.get('error'), 'invalid_target');
 			assert.deepEqual(phases, []);
+			assert.equal(authCodes.size, 0);
+		});
+
+		it('checks the live config, not the one captured at the request, before the approval hook', async () => {
+			const APP = `${ISSUER}/app`;
+			const appConfig = (clientIds) => ({ ...CONFIG, additionalResources: [{ resource: APP, clientIds }] });
+			const listed = appConfig([CLIENT.client_id]);
+			const page = await handleAuthorize(
+				request(),
+				target({ ...QUERY, resource: APP }),
+				listed,
+				{},
+				undefined,
+				hooks()
+			);
+			const phases = [];
+			const manager = hooks(async ({ phase }) => {
+				phases.push(phase);
+				return { allow: true };
+			});
+			const delisted = appConfig(['someone-else']);
+			const response = await confirm(consentTokenOf(page), 'approve', {}, manager, listed, () => delisted);
+			assert.equal(new URL(response.headers.Location).searchParams.get('error'), 'invalid_target');
+			assert.deepEqual(phases, []);
+			assert.equal(authCodes.size, 0);
+		});
+
+		it('re-reads the live config after the approval hook, before minting a code', async () => {
+			const APP = `${ISSUER}/app`;
+			const appConfig = (clientIds) => ({ ...CONFIG, additionalResources: [{ resource: APP, clientIds }] });
+			let live = appConfig([CLIENT.client_id]);
+			const page = await handleAuthorize(request(), target({ ...QUERY, resource: APP }), live, {}, undefined, hooks());
+			const manager = hooks(async () => {
+				live = appConfig(['someone-else']);
+				return { allow: true };
+			});
+			const response = await confirm(consentTokenOf(page), 'approve', {}, manager, live, () => live);
+			assert.equal(new URL(response.headers.Location).searchParams.get('error'), 'invalid_target');
 			assert.equal(authCodes.size, 0);
 		});
 
