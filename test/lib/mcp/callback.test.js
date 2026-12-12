@@ -27,6 +27,8 @@ const SAMPLE_USER_ID = 'alice@example.com';
 
 const SAMPLE_MCP_CONFIG = {
 	issuer: 'https://as.example.com',
+	// The resource the states below were authorized for: a code is minted only for a configured one.
+	resource: 'https://app.example.com/mcp',
 	enabled: true,
 };
 
@@ -174,5 +176,22 @@ describe('handleMCPCallback', () => {
 		assert.match(url.searchParams.get('error_description'), /predates client authentication binding/);
 		assert.equal(url.searchParams.get('code'), null);
 		assert.equal(storedRecords.size, 0);
+	});
+	it('mints no code once the resource is gone or no longer lists the client', async () => {
+		const APP = 'https://app.example.com/app';
+		const appState = { ...SAMPLE_MCP_STATE, clientId: 'native-app', resource: APP };
+		for (const config of [
+			SAMPLE_MCP_CONFIG,
+			{ ...SAMPLE_MCP_CONFIG, additionalResources: [{ resource: APP, clientIds: ['someone-else'] }] },
+		]) {
+			const result = await handleMCPCallback(SAMPLE_REQUEST, appState, SAMPLE_USER_ID, config);
+			const url = new URL(result.headers.Location);
+			assert.equal(url.searchParams.get('error'), 'invalid_target');
+			assert.equal(url.searchParams.get('code'), null);
+		}
+		assert.equal(storedRecords.size, 0);
+		const listed = { ...SAMPLE_MCP_CONFIG, additionalResources: [{ resource: APP, clientIds: ['native-app'] }] };
+		const ok = await handleMCPCallback(SAMPLE_REQUEST, appState, SAMPLE_USER_ID, listed);
+		assert.ok(new URL(ok.headers.Location).searchParams.get('code'));
 	});
 });

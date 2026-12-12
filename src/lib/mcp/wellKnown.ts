@@ -28,7 +28,7 @@ import { getRequestHeader } from '../requestHeaders.ts';
 import { dcrEnabled } from './dcr.ts';
 import { MCPKeyStore, resolveEffectiveAlg } from './keyStore.ts';
 import { publicKeyToJwk } from './tokenIssuer.ts';
-import { additionalResources } from './protectedResources.ts';
+import { resourcePathTable } from './protectedResources.ts';
 
 interface HarperRequest {
 	pathname?: string;
@@ -307,7 +307,11 @@ function wellKnownPathMatches(
 	// `/mcp-evil` match `/mcp`. The bare-mount `/` case is handled above, and an
 	// empty resourcePath is skipped, so this can never broaden to serve `/`.
 	const normalized = reqPath.length > 1 && reqPath.endsWith('/') ? reqPath.slice(0, -1) : reqPath;
-	const resources = [...additionalResources(cfg).map((entry) => entry.resource), resolveResource(req, cfg)];
+	const resources: string[] = [];
+	for (const { target } of resourcePathTable(cfg)) {
+		if (!target.isDefault) resources.push(target.resource);
+	}
+	resources.push(resolveResource(req, cfg));
 	const resource = resources.find((candidate) => {
 		const resourcePath = resourcePathOf(candidate);
 		return resourcePath !== '' && (normalized === resourcePath || normalized === match.exactPath + resourcePath);

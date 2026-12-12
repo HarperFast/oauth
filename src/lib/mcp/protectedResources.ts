@@ -1,9 +1,3 @@
-/**
- * The protected resources this authorization server issues tokens for: the default resource
- * (`mcp.resource`, open to every client) and `mcp.additionalResources`, each on its own path and
- * limited to the clients it lists. See docs/mcp-oauth.md "Additional protected resources".
- */
-
 import type { MCPConfig } from '../../types.ts';
 import { isUnresolvedEnvPlaceholder } from '../envPlaceholder.ts';
 import { hasAmbiguousPathSegments } from './withMCPAuth.ts';
@@ -19,32 +13,10 @@ export interface ProtectedResource {
 	resource: string;
 	/** The default resource admits every client; an additional resource only `clientIds`. */
 	isDefault: boolean;
-	clientIds: readonly string[];
+	clientIds: ReadonlySet<string>;
 }
 
-const NO_CLIENTS: readonly string[] = Object.freeze([]);
-
-/**
- * The additional resources, in configured order. Read defensively: a malformed entry (only possible
- * when config bypassed normalization, e.g. an injected `getConfig`) admits no client.
- */
-export function additionalResources(mcpConfig: MCPConfig | undefined): ProtectedResource[] {
-	const list = mcpConfig?.additionalResources;
-	if (!Array.isArray(list)) return [];
-	const result: ProtectedResource[] = [];
-	for (const entry of list) {
-		if (entry && typeof entry.resource === 'string') result.push(toProtectedResource(entry.resource, entry.clientIds));
-	}
-	return result;
-}
-
-function toProtectedResource(resource: string, clientIds: unknown): ProtectedResource {
-	return {
-		resource,
-		isDefault: false,
-		clientIds: Array.isArray(clientIds) ? clientIds.filter((id): id is string => typeof id === 'string') : NO_CLIENTS,
-	};
-}
+const NO_CLIENTS: ReadonlySet<string> = new Set();
 
 /**
  * The configured resource with exactly this URI, or undefined. Additional resources are matched
@@ -56,19 +28,17 @@ export function findProtectedResource(
 	mcpConfig: MCPConfig
 ): ProtectedResource | undefined {
 	if (typeof resource !== 'string') return undefined;
-	const list = mcpConfig.additionalResources;
-	if (Array.isArray(list)) {
-		for (const entry of list) {
-			if (entry?.resource === resource) return toProtectedResource(resource, entry.clientIds);
-		}
+	for (const { target } of resourcePathTable(mcpConfig)) {
+		if (target.resource === resource) return target;
 	}
+	// Without mcp.issuer or mcp.resource the default resource depends on the request host.
 	return resource === resolveResource(request ?? {}, mcpConfig)
 		? { resource, isDefault: true, clientIds: NO_CLIENTS }
 		: undefined;
 }
 
 export function resourceAdmitsClient(target: ProtectedResource, clientId: string): boolean {
-	return target.isDefault || target.clientIds.includes(clientId);
+	return target.isDefault || target.clientIds.has(clientId);
 }
 
 /**
@@ -88,7 +58,6 @@ export function grantResourceAdmitsClient(
 	return target !== undefined && resourceAdmitsClient(target, clientId);
 }
 
-/** A configured resource with the request paths it owns. */
 export interface ResourcePath {
 	target: ProtectedResource;
 	/** Null when the URI does not parse: it then owns every path, so its tokens are refused. */
@@ -121,10 +90,21 @@ export function resourcePathTable(mcpConfig: MCPConfig): readonly ResourcePath[]
 	) {
 		return cached.table;
 	}
-	const table = [
-		...additionalResources(mcpConfig),
-		{ resource: resolveResource({}, mcpConfig), isDefault: true, clientIds: NO_CLIENTS },
-	].map((target): ResourcePath => {
+	const targets: ProtectedResource[] = [];
+	const list: unknown = mcpConfig.additionalResources;
+	if (Array.isArray(list)) {
+		// Read defensively: config that bypassed normalization (an injected getConfig) admits no
+		// client through a malformed entry.
+		for (const entry of list) {
+			if (typeof entry?.resource !== 'string') continue;
+			const ids = Array.isArray(entry.clientIds)
+				? entry.clientIds.filter((id: unknown): id is string => typeof id === 'string')
+				: [];
+			targets.push({ resource: entry.resource, isDefault: false, clientIds: new Set(ids) });
+		}
+	}
+	targets.push({ resource: resolveResource({}, mcpConfig), isDefault: true, clientIds: NO_CLIENTS });
+	const table = targets.map((target): ResourcePath => {
 		const pathname = resourcePathname(target.resource);
 		return { target, pathname, prefix: pathname && pathname !== '/' ? `${pathname}/` : undefined };
 	});

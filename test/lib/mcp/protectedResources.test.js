@@ -152,6 +152,14 @@ describe('resource lookups', () => {
 		assert.equal(findProtectedResource(undefined, undefined, cfg), undefined);
 	});
 
+	it('returns the cached target on every lookup of an unchanged config', () => {
+		assert.equal(findProtectedResource(APP, undefined, cfg), findProtectedResource(APP, undefined, cfg));
+		assert.equal(
+			findProtectedResource(`${ISSUER}/mcp`, undefined, cfg),
+			findProtectedResource(`${ISSUER}/mcp`, undefined, cfg)
+		);
+	});
+
 	it('honors a grant only while its resource is configured and admits the client', () => {
 		assert.equal(grantResourceAdmitsClient(APP, 'native-app', undefined, cfg), true);
 		assert.equal(grantResourceAdmitsClient(APP, 'other', undefined, cfg), false);

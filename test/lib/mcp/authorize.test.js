@@ -429,7 +429,7 @@ describe('handleAuthorize', () => {
 			const appConfig = {
 				...validConfig,
 				additionalResources: [{ resource: APP, clientIds: ['native-app'] }],
-				staticClients: [{ clientId: 'native-app', redirectUris: [NATIVE_REDIRECT] }],
+				staticClients: [{ clientId: 'native-app', redirectUris: [NATIVE_REDIRECT, 'http://127.0.0.1/cb'] }],
 			};
 
 			it('redirects with invalid_target, before any upstream redirect, for a client the resource does not list', async () => {
@@ -459,6 +459,24 @@ describe('handleAuthorize', () => {
 					assert.equal(harnesses.github.generatedTokens[0].mcp.resource, query.resource);
 					assert.equal(harnesses.github.generatedTokens[0].mcp.clientId, query.client_id);
 				}
+			});
+
+			it('asks the user to confirm a loopback redirect for an additional resource before going upstream', async () => {
+				const loopback = { ...BASE_QUERY, client_id: 'native-app', redirect_uri: 'http://127.0.0.1:53111/cb' };
+				const { entries, harnesses } = newRegistry();
+				const confirm = await handleAuthorize(
+					makeRequest(),
+					makeTarget({ ...loopback, resource: APP }),
+					appConfig,
+					entries
+				);
+				assert.equal(confirm.status, 200);
+				assert.match(confirm.body, /Any local process on the same machine/);
+				assert.match(confirm.body, /Access to: <strong>https:\/\/app\.example\.com\/app<\/strong>/);
+				assert.equal(harnesses.github.generatedTokens[0]._confirm, true);
+
+				const upstream = await handleAuthorize(makeRequest(), makeTarget(loopback), appConfig, newRegistry().entries);
+				assert.equal(upstream.status, 302, 'the default resource keeps its direct redirect');
 			});
 		});
 

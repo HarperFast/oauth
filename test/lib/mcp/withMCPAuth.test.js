@@ -648,7 +648,30 @@ describe('withMCPAuth — resource option (additional protected resources)', () 
 		const res = await wrapped(req(`Bearer ${appToken()}`, { pathname: '/app/x' }), NEXT);
 		assert.equal(res.status, 401);
 		assert.match(JSON.parse(res.body).error_description, /not configured/);
+		assert.equal(res.headers['WWW-Authenticate'], 'Bearer', 'no PRM is served for it, so none is advertised');
 		assert.equal(calls.length, 0);
+	});
+
+	it('applies a policy change that lands while the token is being verified', async () => {
+		for (const changed of [appConfig(['someone-else']), config]) {
+			let current = appConfig();
+			const { handler, calls } = spyHandler();
+			const wrapped = withMCPAuth(
+				handler,
+				appOpts({
+					getConfig: () => current,
+					keyStore: {
+						async getAllPublicKeys() {
+							current = changed;
+							return [key];
+						},
+					},
+				})
+			);
+			const res = await wrapped(req(`Bearer ${appToken()}`, { pathname: '/app/x' }), NEXT);
+			assert.equal(res.status, 401);
+			assert.equal(calls.length, 0);
+		}
 	});
 
 	it("denies a route bound to one resource but mounted under another's path", async () => {

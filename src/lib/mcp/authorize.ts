@@ -46,7 +46,7 @@ import {
 	readBrowserSecret,
 } from './consentBinding.ts';
 import { resolveIssuer, resolveResource } from './wellKnown.ts';
-import { findProtectedResource, resourceAdmitsClient } from './protectedResources.ts';
+import { findProtectedResource, resourceAdmitsClient, type ProtectedResource } from './protectedResources.ts';
 import { renderSessionAuthorize } from './sessionLogin.ts';
 import type { HookManager } from '../hookManager.ts';
 
@@ -137,12 +137,13 @@ export function redirectUriMatches(requested: string, registered: string[]): boo
 	return false;
 }
 
+/** The configured resource this client may request, or why not. */
 function validateCanonicalResource(
 	resource: string,
 	clientId: string,
 	mcpConfig: MCPConfig,
 	request: Request
-): string | null {
+): ProtectedResource | string {
 	try {
 		const url = new URL(resource);
 		if (url.hash) return 'resource must not contain a fragment';
@@ -156,7 +157,7 @@ function validateCanonicalResource(
 	if (!resourceAdmitsClient(target, clientId)) {
 		return 'resource is not available to this client';
 	}
-	return null;
+	return target;
 }
 
 function buildClientErrorRedirect(
@@ -485,9 +486,9 @@ export async function handleAuthorize(
 	if (!query.resource) {
 		return redirect('invalid_target', 'resource is required (RFC 8707)');
 	}
-	const resourceErr = validateCanonicalResource(query.resource, query.client_id, mcpConfig, request);
-	if (resourceErr) {
-		return redirect('invalid_target', resourceErr);
+	const requested = validateCanonicalResource(query.resource, query.client_id, mcpConfig, request);
+	if (typeof requested === 'string') {
+		return redirect('invalid_target', requested);
 	}
 
 	// Bind the token-endpoint authentication method permitted now: the code
@@ -513,8 +514,9 @@ export async function handleAuthorize(
 		return renderSessionAuthorize(request, client, mcpState, mcpConfig, hookManager, logger);
 	}
 
-	// CIMD clients: show the interstitial confirmation page before redirecting.
-	if (client._cimd) {
+	// CIMD clients, and loopback redirects for a resource limited to listed clients (any local
+	// process can claim a loopback port and send a listed client_id), confirm before redirecting.
+	if (client._cimd || (!requested.isDefault && isLoopbackRedirect(query.redirect_uri))) {
 		// Select the provider now so we can generate a confirm token bound to it.
 		const selection = selectMCPProvider(mcpConfig, providers);
 		if ('error' in selection) {
@@ -544,7 +546,7 @@ export async function handleAuthorize(
 			return redirect('server_error', 'Failed to initialize CIMD confirmation');
 		}
 
-		logger?.info?.(`MCP authorize: CIMD client=${query.client_id}; showing interstitial page`);
+		logger?.info?.(`MCP authorize: client=${query.client_id}; showing interstitial page`);
 
 		const html = buildInterstitialPage(client, query.redirect_uri, confirmToken, '/oauth/mcp/confirm', query.resource);
 		return {

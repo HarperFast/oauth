@@ -1141,9 +1141,9 @@ export interface Request extends IncomingMessage {
 export interface MCPRequestClaims {
 	/** Token subject — the end-user identifier (`sub`). */
 	sub: string;
-	/** OAuth client that obtained the token — the DCR `client_id`. */
+	/** OAuth client that obtained the token (CIMD URL, DCR id, or static client id). */
 	client_id: string;
-	/** Audience (`aud`) — the canonical MCP resource URI the token was minted for. */
+	/** Audience (`aud`): the protected resource the token was minted for. */
 	aud: string;
 	/** Space-separated granted scopes (`scope`), if any. */
 	scope?: string;

@@ -484,6 +484,22 @@ describe('createMCPBearerValidator — additional protected resources', () => {
 		live.additionalResources = [{ resource: APP, clientIds: ['someone-else'] }];
 		await rejectsWith401(validator(appToken(), req({ pathname: '/app/x' })));
 	});
+
+	it('applies a policy change that lands while the token is being verified', async () => {
+		for (const changed of [appConfig(['someone-else']), config]) {
+			let current = appConfig();
+			const { validator } = makeValidator({
+				getConfig: () => current,
+				keyStore: {
+					async getAllPublicKeys() {
+						current = changed;
+						return [key];
+					},
+				},
+			});
+			await rejectsWith401(validator(appToken(), req({ pathname: '/app/x' })));
+		}
+	});
 });
 
 describe('registerMCPBearerValidator', () => {

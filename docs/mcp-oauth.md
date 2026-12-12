@@ -375,10 +375,12 @@ A client asks for an additional resource the way it asks for the default one: `r
 - **Audience.** The access token's `aud` is the requested resource, and its code and refresh family stay
   bound to it: a token request naming another resource gets `invalid_target`.
 - **Client allowlist.** At `/oauth/mcp/authorize` a client the resource does not list gets an
-  `invalid_target` error redirect, before sign-in or consent. The code exchange and every refresh check
-  again before the code is consumed or the family rotated, and refuse with `invalid_grant` once the client
-  is delisted or the resource removed. The core Bearer validator and `withMCPAuth` check the token's
-  `client_id` on every request, so delisting a client also stops its unexpired access tokens.
+  `invalid_target` error redirect, before sign-in or consent. The code is minted only if the policy still
+  allows it at approval. The code exchange and every refresh check again before the code is consumed or
+  the family rotated, and refuse with `invalid_grant` once the client is delisted or the resource removed,
+  whether or not the request repeats `resource`. The core Bearer validator and `withMCPAuth` check the
+  token's `client_id` on every request, against the config in force once the token is verified, so
+  delisting a client also stops its unexpired access tokens.
 - **`client_credentials`** issues tokens for the default resource only; naming an additional resource gets
   `invalid_target`.
 - **Paths.** A resource owns its path and the paths below it, segment by segment (`/app` owns `/app/x`,
@@ -388,7 +390,8 @@ A client asks for an additional resource the way it asks for the default one: `r
   `withMCPAuth(handler, { resource })`.
 - **Discovery.** Each additional resource has its own Protected Resource Metadata document at the
   path-appended location (`/.well-known/oauth-protected-resource/app`), and `withMCPAuth`'s challenge
-  for that resource points there.
+  for that resource points there. Once a resource is removed from config, its document is gone and the
+  challenge is a bare `Bearer`.
 - **Hooks and consent.** [`onMCPSessionAuthorize`](./lifecycle-hooks.md#onmcpsessionauthorize) receives
   `resource` in both phases, the consent page names it, and `onMCPTokenIssued` reports it as `aud`.
 
@@ -410,10 +413,17 @@ registered public client: PKCE only, no secret, `authorization_code` and `refres
 | `redirectUris` | yes      | `https`, or `http` on a loopback host (any port matches, RFC 8252 §7.3), without a fragment. Custom URL schemes are not accepted. |
 | `clientName`   | no       | Shown on the consent page.                                                                                                        |
 
-A native app uses an https redirect URI it claims as a universal link or app link (on iOS 17.4 and later,
-`ASWebAuthenticationSession` with an `https` callback); a CLI uses a loopback redirect. In `sessionLogin`
-mode a static client gets the same consent page as any other client. In provider mode it goes straight to
-the upstream provider, like a DCR client.
+A static client is public: its id is not a secret, so an allowlist names a client id, not an app binary.
+What ties a code to the app is the redirect URI. A native app uses an https redirect URI it claims as a
+universal link or app link (on iOS 17.4 and later, `ASWebAuthenticationSession` with an `https` callback),
+which only that app receives. A CLI uses a loopback redirect, which any local process can listen on, so a
+loopback client is only as trustworthy as the user's approval:
+
+- In `sessionLogin` mode every authorization shows the consent page, which names the client, the redirect
+  host and the resource, and warns about a loopback redirect.
+- In provider mode, a request for an additional resource with a loopback redirect first shows the same
+  confirmation page as a CIMD client. Other requests from a static client go straight to the upstream
+  provider, like a DCR client.
 
 For a first-party app a static client beats the alternatives. DCR mints a random UUID per registration, so
 the id differs per environment and changes if the client table is lost, and pre-registering needs the

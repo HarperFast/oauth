@@ -437,7 +437,7 @@ describe('handleToken', () => {
 			...mcpConfig,
 			resource: `${RESOURCE}/new`,
 		});
-		assert.equal(res.body.error, 'invalid_target');
+		assert.equal(res.body.error, 'invalid_grant');
 		assert.ok(codes.has('code-drift'));
 	});
 
@@ -821,7 +821,9 @@ describe('handleToken', () => {
 			...mcpConfig,
 			resource: `${RESOURCE}/new`,
 		});
-		assert.equal(res.body.error, 'invalid_target');
+		assert.equal(res.body.error, 'invalid_grant');
+		const retry = await handleToken({ headers: {} }, refreshGrantBody(token, { resource: RESOURCE }), mcpConfig);
+		assert.equal(retry.status, 200, 'the refused request did not rotate the family');
 	});
 
 	it('keeps the prior signing error for a refresh family with no resource', async () => {
@@ -854,10 +856,16 @@ describe('handleToken', () => {
 
 		it('refuses a code for a client the resource no longer lists, without consuming it', async () => {
 			seedCode('app-delisted', { resource: APP });
-			const res = await handleToken({ headers: {} }, codeGrantBody('app-delisted'), appConfig(['someone-else']));
-			assert.equal(res.status, 400);
-			assert.equal(res.body.error, 'invalid_grant');
-			assert.ok(codes.has('app-delisted'));
+			for (const extra of [{}, { resource: APP }]) {
+				const res = await handleToken(
+					{ headers: {} },
+					codeGrantBody('app-delisted', extra),
+					appConfig(['someone-else'])
+				);
+				assert.equal(res.status, 400);
+				assert.equal(res.body.error, 'invalid_grant', JSON.stringify(extra));
+				assert.ok(codes.has('app-delisted'));
+			}
 		});
 
 		it('refuses a code whose resource is no longer configured, without consuming it', async () => {
@@ -866,10 +874,12 @@ describe('handleToken', () => {
 				['gone-default', 'https://old.example.com/mcp'],
 			]) {
 				seedCode(code, { resource: stored });
-				const res = await handleToken({ headers: {} }, codeGrantBody(code), mcpConfig);
-				assert.equal(res.status, 400);
-				assert.equal(res.body.error, 'invalid_grant');
-				assert.ok(codes.has(code));
+				for (const extra of [{}, { resource: stored }]) {
+					const res = await handleToken({ headers: {} }, codeGrantBody(code, extra), mcpConfig);
+					assert.equal(res.status, 400);
+					assert.equal(res.body.error, 'invalid_grant', `${code} ${JSON.stringify(extra)}`);
+					assert.ok(codes.has(code));
+				}
 			}
 		});
 
@@ -908,9 +918,11 @@ describe('handleToken', () => {
 				const token = seedFamily(label, { resource: APP });
 				const familyId = `${FAMILY_ID_PREFIX}${label}`;
 				const hashBefore = families.get(familyId).current_token_hash;
-				const res = await handleToken({ headers: {} }, refreshGrantBody(token), config);
-				assert.equal(res.status, 400);
-				assert.equal(res.body.error, 'invalid_grant');
+				for (const extra of [{}, { resource: APP }]) {
+					const res = await handleToken({ headers: {} }, refreshGrantBody(token, extra), config);
+					assert.equal(res.status, 400);
+					assert.equal(res.body.error, 'invalid_grant', `${label} ${JSON.stringify(extra)}`);
+				}
 				assert.equal(families.get(familyId).current_token_hash, hashBefore);
 				assert.equal(families.get(familyId).revoked, false);
 				const retry = await handleToken({ headers: {} }, refreshGrantBody(token), appConfig());

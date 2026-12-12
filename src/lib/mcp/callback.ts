@@ -23,6 +23,7 @@ import { MCPAuthCodeStore } from './authCodeStore.ts';
 import { isClientAuthMethod } from './clientAuthMethod.ts';
 import { redactQuarantinePrincipal } from '../quarantinePrincipal.ts';
 import { resolveIssuer } from './wellKnown.ts';
+import { grantResourceAdmitsClient } from './protectedResources.ts';
 
 type Redirect = {
 	status: 302;
@@ -82,6 +83,16 @@ export async function handleMCPCallback(
 			mcpState.redirectUri,
 			'invalid_request',
 			'Authorization request predates client authentication binding; start authorization again',
+			mcpState.clientState,
+			issuer
+		);
+	}
+	// Re-checked against the config at approval: the code exchange would refuse it anyway.
+	if (!grantResourceAdmitsClient(mcpState.resource, mcpState.clientId, request as any, mcpConfig)) {
+		return buildErrorRedirect(
+			mcpState.redirectUri,
+			'invalid_target',
+			'resource is not available to this client',
 			mcpState.clientState,
 			issuer
 		);

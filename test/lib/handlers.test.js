@@ -2932,6 +2932,8 @@ describe('OAuth Handlers', () => {
 
 		const MCP_CONFIG = {
 			issuer: 'https://as.example.com',
+			// The resource the states below were authorized for: a code is minted only for a configured one.
+			resource: 'https://app.example.com/mcp',
 			enabled: true,
 		};
 

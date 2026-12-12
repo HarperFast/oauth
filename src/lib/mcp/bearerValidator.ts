@@ -195,7 +195,15 @@ export function createMCPBearerValidator(options: MCPBearerValidatorOptions = {}
 					}
 					return reject('unverified subject cannot authenticate as a Harper user');
 				}
-				if (!resourceAdmitsClient(owner.target, verified.claims.client_id)) {
+				// Re-read: the policy may have changed while verification awaited.
+				const liveCfg = getConfig();
+				const liveOwner = liveCfg?.enabled
+					? resourceOwningPath(resourcePathTable(liveCfg), requestPathname ?? '/')
+					: undefined;
+				if (liveOwner?.target.resource !== resource) {
+					return reject('the resource for this path changed during validation');
+				}
+				if (!resourceAdmitsClient(liveOwner.target, verified.claims.client_id)) {
 					return reject('client is not permitted for this resource');
 				}
 

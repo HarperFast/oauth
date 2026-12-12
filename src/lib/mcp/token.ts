@@ -51,7 +51,7 @@ import {
 } from './refreshTokenStore.ts';
 import { signAccessToken } from './tokenIssuer.ts';
 import { resolveIssuer, resolveResource, tokenEndpointUrl } from './wellKnown.ts';
-import { findProtectedResource, grantResourceAdmitsClient } from './protectedResources.ts';
+import { grantResourceAdmitsClient } from './protectedResources.ts';
 
 const DEFAULT_ACCESS_TOKEN_TTL = 3600; // 1 hour
 const DEFAULT_REFRESH_TOKEN_TTL = 2592000; // 30 days
@@ -374,19 +374,10 @@ function requestedResources(body: any): unknown[] {
 	return Array.isArray(value) ? value : [value];
 }
 
-/**
- * Check parsed values only on grants with a recorded resource: each must be that resource, and it
- * must still be configured.
- */
-function hasUnauthorizedResource(
-	body: any,
-	authorizedResource: string | undefined,
-	request: Request | undefined,
-	mcpConfig: MCPConfig
-): boolean {
+/** Requested resources must equal the grant's; grantResourceAdmitsClient checks it is still configured. */
+function hasUnauthorizedResource(body: any, authorizedResource: string | undefined): boolean {
 	const resources = requestedResources(body);
 	if (resources.length === 0 || typeof authorizedResource !== 'string') return false;
-	if (!findProtectedResource(authorizedResource, request as any, mcpConfig)) return true;
 	return resources.some((resource) => resource !== authorizedResource);
 }
 
@@ -811,7 +802,7 @@ async function handleAuthorizationCodeGrant(
 	if (!pkceMatches(codeVerifier, record.code_challenge)) {
 		return errorResponse(400, 'invalid_grant', 'PKCE verification failed');
 	}
-	if (hasUnauthorizedResource(body, record.resource, request, mcpConfig)) {
+	if (hasUnauthorizedResource(body, record.resource)) {
 		return errorResponse(400, 'invalid_target', 'resource does not match the authorized MCP resource');
 	}
 	if (!grantResourceAdmitsClient(record.resource, client.client_id, request as any, mcpConfig)) {
@@ -966,7 +957,7 @@ async function handleRefreshTokenGrant(
 			'Refresh token is bound to a different client authentication method; reauthorize'
 		);
 	}
-	if (hasUnauthorizedResource(body, family.resource, request, mcpConfig)) {
+	if (hasUnauthorizedResource(body, family.resource)) {
 		return errorResponse(400, 'invalid_target', 'resource does not match the authorized MCP resource');
 	}
 	if (!grantResourceAdmitsClient(family.resource, client.client_id, request as any, mcpConfig)) {

@@ -56,6 +56,7 @@ import {
 	resourceAdmitsClient,
 	resourceOwningPath,
 	resourcePathTable,
+	type ProtectedResource,
 } from './protectedResources.ts';
 
 /** Minimal surface MCP token verifiers need from a key source (lets tests inject one). */
@@ -401,11 +402,15 @@ export function withMCPAuth(handler: HttpListener, options: WithMCPAuthOptions =
 				}
 			}
 			const deniedCfg = getConfig() ?? ({} as MCPConfig);
-			const metadataUrl = protectedResourceMetadataUrl(request as any, deniedCfg, guardedResource(request, deniedCfg));
+			const deniedResource = guardedResource(request, deniedCfg);
+			// Point only at a PRM the well-known handler serves: none exists for a resource that is not configured.
+			const challenge = findProtectedResource(deniedResource, request as any, deniedCfg)
+				? `Bearer resource_metadata="${protectedResourceMetadataUrl(request as any, deniedCfg, deniedResource)}"`
+				: 'Bearer';
 			const defaultResponse = {
 				status: 401,
 				headers: {
-					'WWW-Authenticate': `Bearer resource_metadata="${metadataUrl}"`,
+					'WWW-Authenticate': challenge,
 					'Content-Type': 'application/json',
 					// CORS parity with the well-known discovery docs: lets browser-based
 					// MCP clients read the challenge (and the WWW-Authenticate header)
@@ -448,15 +453,22 @@ export function withMCPAuth(handler: HttpListener, options: WithMCPAuthOptions =
 		// A bearer token was presented — any denial below is a rejected token (audited).
 		tokenPresented = true;
 
-		const target = findProtectedResource(guardedResource(request, cfg), request as any, cfg);
-		if (!target) {
-			return deny('the resource this route serves is not configured');
+		const resource = guardedResource(request, cfg);
+		const routePath = fullRequestPathname ?? requestPathname ?? '/';
+		const admission = (activeCfg: MCPConfig | undefined): ProtectedResource | string => {
+			if (!activeCfg?.enabled) return 'MCP authentication is not enabled';
+			const target = findProtectedResource(resource, request as any, activeCfg);
+			if (!target) return 'the resource this route serves is not configured';
+			const owner = resourceOwningPath(resourcePathTable(activeCfg), routePath);
+			if (owner && (owner.target.isDefault ? !target.isDefault : owner.target.resource !== target.resource)) {
+				return "this route is under another resource's path; bind it with withMCPAuth({ resource })";
+			}
+			return target;
+		};
+		const admitted = admission(cfg);
+		if (typeof admitted === 'string') {
+			return deny(admitted);
 		}
-		const pathOwner = resourceOwningPath(resourcePathTable(cfg), fullRequestPathname ?? requestPathname ?? '/');
-		if (pathOwner && (pathOwner.target.isDefault ? !target.isDefault : pathOwner.target.resource !== target.resource)) {
-			return deny("this route is under another resource's path; bind it with withMCPAuth({ resource })");
-		}
-		const resource = target.resource;
 		const issuer = resolveIssuer(request as any, cfg);
 		const keyStore: KeySource = options.keyStore ?? (defaultKeyStore ??= new MCPKeyStore(logger));
 
@@ -490,9 +502,6 @@ export function withMCPAuth(handler: HttpListener, options: WithMCPAuthOptions =
 		}
 
 		const { claims } = verified;
-		if (!resourceAdmitsClient(target, claims.client_id)) {
-			return deny('client is not permitted for this resource');
-		}
 		if (request.user != null) {
 			const existingUsername = typeof request.user === 'string' ? request.user : request.user?.username;
 			if (
@@ -568,6 +577,15 @@ export function withMCPAuth(handler: HttpListener, options: WithMCPAuthOptions =
 					return deny('token subject is not an active user');
 				}
 			}
+		}
+
+		// Re-read: the policy may have changed while verification or the user lookup awaited.
+		const live = admission(getConfig());
+		if (typeof live === 'string') {
+			return deny(live);
+		}
+		if (!resourceAdmitsClient(live, claims.client_id)) {
+			return deny('client is not permitted for this resource');
 		}
 
 		request.mcp = { ...claims };
