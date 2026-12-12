@@ -4,6 +4,8 @@ import { handleApplication } from '../dist/index.js';
 import { OAuthResource } from '../dist/lib/resource.js';
 import { _clearDiscoveryCache } from '../dist/lib/discovery.js';
 import { _setFetch, _setDnsLookup } from '../dist/lib/mcp/cimd.js';
+import { findStaticClient } from '../dist/lib/mcp/staticClients.js';
+import { findProtectedResource } from '../dist/lib/mcp/protectedResources.js';
 
 /**
  * Poll `condition` instead of sleeping a fixed delay after firing a config
@@ -326,6 +328,54 @@ describe('OAuth Plugin Options Watcher', () => {
 		assert.deepEqual(mcp.staticClients, [
 			{ clientId: 'native-app', redirectUris: ['https://app.example.com/app/oauth/callback'] },
 		]);
+	});
+
+	it('should keep loading, and issue nothing for them, when an additional resource and its static client are unset', async () => {
+		const names = ['OAUTH_TEST_UNSET_APP_RESOURCE', 'OAUTH_TEST_EMPTY_APP_REDIRECT_URI'];
+		const saved = names.map((name) => process.env[name]);
+		delete process.env.OAUTH_TEST_UNSET_APP_RESOURCE;
+		process.env.OAUTH_TEST_EMPTY_APP_REDIRECT_URI = '';
+		const warnings = [];
+		scope.logger.warn = (...args) => warnings.push(args.join(' '));
+		try {
+			scope.options._config.mcp = {
+				enabled: true,
+				issuer: 'https://app.example.com',
+				additionalResources: [{ resource: '${OAUTH_TEST_UNSET_APP_RESOURCE}', clientIds: ['native-app'] }],
+				staticClients: [
+					{ clientId: 'native-app', redirectUris: ['${OAUTH_TEST_EMPTY_APP_REDIRECT_URI}'] },
+					{ clientId: 'unset-cli', redirectUris: '${OAUTH_TEST_UNSET_APP_RESOURCE}' },
+				],
+			};
+			await handleApplication(scope);
+		} finally {
+			names.forEach((name, i) => (saved[i] === undefined ? delete process.env[name] : (process.env[name] = saved[i])));
+		}
+		assert.equal(lastResourceSet.resource, OAuthResource, 'the OAuth resource, not the error resource');
+		assert.deepEqual(Object.keys(OAuthResource.providers), ['github'], 'social login still configured');
+		const mcp = OAuthResource.mcpConfig;
+		assert.deepEqual(mcp.additionalResources, []);
+		assert.deepEqual(mcp.staticClients, []);
+		assert.equal(findStaticClient('native-app', mcp), undefined);
+		assert.equal(findProtectedResource('${OAUTH_TEST_UNSET_APP_RESOURCE}', undefined, mcp), undefined);
+		const skipped = warnings.filter((line) => /is not set|has none set/.test(line));
+		assert.equal(skipped.length, 3, skipped.join('\n'));
+		assert.match(
+			skipped[0],
+			/additionalResources\[0\]\.resource is not set \(got "\$\{OAUTH_TEST_UNSET_APP_RESOURCE\}"\)/
+		);
+		assert.match(skipped[1], /staticClients\[0\]\.redirectUris has none set \(got \[""\]\).*"native-app"/);
+		assert.match(skipped[2], /staticClients\[1\]\.redirectUris has none set.*"unset-cli"/);
+	});
+
+	it('should still fail to start on an additional resource or redirect URI that is set but malformed', async () => {
+		for (const mcp of [
+			{ additionalResources: [{ resource: 'app.example.com/app', clientIds: ['native-app'] }] },
+			{ staticClients: [{ clientId: 'native-app', redirectUris: ['${UNSET_X}', 'http://app.example.com/cb'] }] },
+		]) {
+			scope.options._config.mcp = { enabled: true, issuer: 'https://app.example.com', ...mcp };
+			await assert.rejects(handleApplication(scope), /resource must be an absolute|redirectUris/);
+		}
 	});
 
 	it('should leave additional resources and static clients unvalidated while mcp is disabled', async () => {

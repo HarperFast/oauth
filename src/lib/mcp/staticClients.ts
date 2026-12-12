@@ -1,5 +1,5 @@
-import type { MCPClientRecord, MCPConfig } from '../../types.ts';
-import { isUnresolvedEnvPlaceholder } from '../envPlaceholder.ts';
+import type { Logger, MCPClientRecord, MCPConfig, MCPStaticClientConfig } from '../../types.ts';
+import { isUnresolvedEnvPlaceholder, isUnsetConfigValue } from '../envPlaceholder.ts';
 import { isCimdClientId, MAX_CLIENT_ID_LENGTH } from './cimd.ts';
 import { validateRedirectUri } from './clientValidator.ts';
 
@@ -27,9 +27,11 @@ export function findStaticClient(clientId: string, mcpConfig: MCPConfig | undefi
  * Normalize `mcp.staticClients` in place (only called while MCP is enabled). Absent or null means
  * none. Each entry needs a unique `clientId` of visible ASCII that is neither a URL a CIMD lookup
  * would claim nor a UUID a DCR registration could mint, and `redirectUris` that are https (or http
- * on a loopback host) without a fragment. Throws naming the offending key.
+ * on a loopback host) without a fragment. Throws naming the offending key, except that a redirect URI
+ * that is blank or an unset `${VAR}` is dropped with a warning, and a client left with none is skipped:
+ * it is not configured, so no authorization request can name it.
  */
-export function normalizeStaticClients(mcpConfig: MCPConfig): void {
+export function normalizeStaticClients(mcpConfig: MCPConfig, logger?: Logger): void {
 	const raw: unknown = mcpConfig.staticClients;
 	if (raw === undefined || raw === null) {
 		delete mcpConfig.staticClients;
@@ -39,7 +41,8 @@ export function normalizeStaticClients(mcpConfig: MCPConfig): void {
 		throw new Error('mcp.staticClients must be a list of { clientId, redirectUris } entries');
 	}
 	const seen = new Set<string>();
-	mcpConfig.staticClients = raw.map((entry: unknown, index: number) => {
+	const normalized: MCPStaticClientConfig[] = [];
+	raw.forEach((entry: unknown, index: number) => {
 		const key = `mcp.staticClients[${index}]`;
 		if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
 			throw new Error(`${key} must be a mapping with clientId and redirectUris`);
@@ -72,20 +75,30 @@ export function normalizeStaticClients(mcpConfig: MCPConfig): void {
 		if (uris.length === 0) {
 			throw new Error(`${key}.redirectUris must list at least one redirect URI`);
 		}
-		for (const uri of uris) {
-			const problem = isUnresolvedEnvPlaceholder(uri)
-				? `redirect_uri is an unresolved env placeholder: ${String(uri)}`
-				: validateRedirectUri(uri, undefined);
+		const unset = uris.filter(isUnsetConfigValue);
+		const setUris = uris.filter((uri) => !isUnsetConfigValue(uri));
+		for (const uri of setUris) {
+			const problem = validateRedirectUri(uri, undefined);
 			if (problem) throw new Error(`${key}.redirectUris: ${problem}`);
 		}
 
 		if (clientName !== undefined && clientName !== null && (typeof clientName !== 'string' || !clientName.trim())) {
 			throw new Error(`${key}.clientName must be a non-empty string when set`);
 		}
-		return {
+		if (unset.length > 0) {
+			logger?.warn?.(
+				setUris.length === 0
+					? `OAuth: ${key}.redirectUris has none set (got ${JSON.stringify(unset)}); skipping static client ` +
+							`${JSON.stringify(clientId)}, so it cannot obtain tokens`
+					: `OAuth: ${key}.redirectUris: ignoring ${JSON.stringify(unset)}, which is not set`
+			);
+			if (setUris.length === 0) return;
+		}
+		normalized.push({
 			clientId,
-			redirectUris: uris as string[],
+			redirectUris: setUris as string[],
 			...(typeof clientName === 'string' ? { clientName: clientName.trim() } : {}),
-		};
+		});
 	});
+	mcpConfig.staticClients = normalized;
 }

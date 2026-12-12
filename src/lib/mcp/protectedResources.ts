@@ -1,5 +1,5 @@
-import type { MCPConfig } from '../../types.ts';
-import { isUnresolvedEnvPlaceholder } from '../envPlaceholder.ts';
+import type { Logger, MCPAdditionalResourceConfig, MCPConfig } from '../../types.ts';
+import { isUnresolvedEnvPlaceholder, isUnsetConfigValue } from '../envPlaceholder.ts';
 import { hasAmbiguousPathSegments } from './withMCPAuth.ts';
 import { resolveResource } from './wellKnown.ts';
 
@@ -183,9 +183,11 @@ function describe(value: unknown): string {
  * `mcp.resource` is validated). Absent or null means none. Each entry needs a canonical
  * absolute http(s) `resource` with a non-root path that does not overlap the default resource's
  * path or another entry's (compared by path alone, since the core Bearer validator only sees the
- * request path), and a non-empty `clientIds` list. Throws naming the offending key.
+ * request path), and a non-empty `clientIds` list. Throws naming the offending key, except that an
+ * entry whose `resource` is blank or an unset `${VAR}` is skipped with a warning: it is not
+ * configured, claims no path, and no token can name it.
  */
-export function normalizeAdditionalResources(mcpConfig: MCPConfig): void {
+export function normalizeAdditionalResources(mcpConfig: MCPConfig, logger?: Logger): void {
 	const raw: unknown = mcpConfig.additionalResources;
 	if (raw === undefined || raw === null) {
 		delete mcpConfig.additionalResources;
@@ -198,12 +200,20 @@ export function normalizeAdditionalResources(mcpConfig: MCPConfig): void {
 	const claimed: Array<{ path: string; key: string }> = [];
 	if (defaultPath && defaultPath !== '/') claimed.push({ path: defaultPath, key: 'mcp.resource' });
 
-	mcpConfig.additionalResources = raw.map((entry: unknown, index: number) => {
+	const normalized: MCPAdditionalResourceConfig[] = [];
+	raw.forEach((entry: unknown, index: number) => {
 		const key = `mcp.additionalResources[${index}]`;
 		if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
 			throw new Error(`${key} must be a mapping with resource and clientIds`);
 		}
 		const { resource, clientIds } = entry as { resource?: unknown; clientIds?: unknown };
+		if (isUnsetConfigValue(resource)) {
+			logger?.warn?.(
+				`OAuth: ${key}.resource is not set (got ${JSON.stringify(resource)}); skipping that entry, so no ` +
+					'tokens are issued for it'
+			);
+			return;
+		}
 		let url: URL | undefined;
 		if (typeof resource === 'string') {
 			try {
@@ -253,6 +263,7 @@ export function normalizeAdditionalResources(mcpConfig: MCPConfig): void {
 		if (normalizedIds.length === 0) {
 			throw new Error(`${key}.clientIds must list at least one client_id allowed to obtain tokens for it`);
 		}
-		return { resource: url.href, clientIds: normalizedIds };
+		normalized.push({ resource: url.href, clientIds: normalizedIds });
 	});
+	mcpConfig.additionalResources = normalized;
 }

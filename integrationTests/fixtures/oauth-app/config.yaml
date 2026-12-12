@@ -18,3 +18,17 @@ rest: true
       tokenUrl: 'http://example.test/token'
       userInfoUrl: 'http://example.test/userinfo'
       scope: 'openid profile email'
+  # The test leaves OAUTH_TEST_UNSET_APP_RESOURCE unset and sets OAUTH_TEST_EMPTY_APP_REDIRECT_URI
+  # to '': the plugin must skip both entries with a warning and keep serving the provider above.
+  # Block-style lists on purpose: an unquoted ${VAR} inside a [...] flow list does not parse.
+  mcp:
+    enabled: true
+    issuer: 'https://mcp.test'
+    additionalResources:
+      - resource: ${OAUTH_TEST_UNSET_APP_RESOURCE}
+        clientIds:
+          - test-native-app
+    staticClients:
+      - clientId: test-native-app
+        redirectUris:
+          - ${OAUTH_TEST_EMPTY_APP_REDIRECT_URI}

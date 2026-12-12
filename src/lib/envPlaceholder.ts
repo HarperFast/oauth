@@ -11,3 +11,8 @@
 export function isUnresolvedEnvPlaceholder(value: unknown): boolean {
 	return typeof value === 'string' && /^\$\{[^}]*\}$/.test(value.trim());
 }
+
+/** True for a string left unset: blank, or a `${VAR}` placeholder whose variable was not set. */
+export function isUnsetConfigValue(value: unknown): boolean {
+	return typeof value === 'string' && (value.trim() === '' || isUnresolvedEnvPlaceholder(value));
+}

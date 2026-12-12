@@ -66,15 +66,55 @@ describe('normalizeStaticClients', () => {
 			'http://fabric.example.com/cb',
 			'com.example.app://callback',
 			'https://fabric.example.com/cb#x',
-			'${IOS_REDIRECT_URI}',
+			'${IOS_REDIRECT_URI}/cb',
 			42,
 		]) {
 			assert.throws(() => normalized([{ clientId: 'a', redirectUris: [uri] }]), /redirectUris/, String(uri));
+			assert.throws(
+				() => normalized([{ clientId: 'a', redirectUris: ['${IOS_REDIRECT_URI}', uri] }]),
+				/redirectUris/,
+				`${String(uri)} beside an unset one`
+			);
 		}
 		const ok = normalized([
 			{ clientId: 'cli', redirectUris: ['http://127.0.0.1/callback', 'http://localhost:8765/cb'] },
 		]);
 		assert.equal(ok.staticClients[0].redirectUris.length, 2);
+	});
+
+	it('skips a client whose redirect URIs are all blank or unset ${VAR}s, warning once, and keeps the rest', () => {
+		for (const redirectUris of ['', '${IOS_REDIRECT_URI}', ['${IOS_REDIRECT_URI}'], [' ', ' ${IOS_REDIRECT_URI} ']]) {
+			const warnings = [];
+			const cfg = {
+				enabled: true,
+				staticClients: [
+					{ clientId: 'native-app', redirectUris },
+					{ clientId: 'cli', redirectUris: ['http://127.0.0.1/callback'] },
+				],
+			};
+			normalizeStaticClients(cfg, { warn: (message) => warnings.push(message) });
+			assert.deepEqual(
+				cfg.staticClients.map((client) => client.clientId),
+				['cli'],
+				JSON.stringify(redirectUris)
+			);
+			assert.equal(findStaticClient('native-app', cfg), undefined);
+			assert.equal(warnings.length, 1);
+			assert.match(warnings[0], /staticClients\[0\]\.redirectUris has none set .*"native-app"/);
+		}
+	});
+
+	it('drops an unset redirect URI from a client that has another, warning once', () => {
+		const warnings = [];
+		const cfg = {
+			enabled: true,
+			staticClients: [{ clientId: 'native-app', redirectUris: ['${IOS_REDIRECT_URI}', NATIVE_REDIRECT] }],
+		};
+		normalizeStaticClients(cfg, { warn: (message) => warnings.push(message) });
+		assert.deepEqual(cfg.staticClients, [{ clientId: 'native-app', redirectUris: [NATIVE_REDIRECT] }]);
+		assert.deepEqual(warnings, [
+			'OAuth: mcp.staticClients[0].redirectUris: ignoring ["${IOS_REDIRECT_URI}"], which is not set',
+		]);
 	});
 
 	it('rejects an empty or non-string clientName', () => {

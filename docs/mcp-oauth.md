@@ -402,6 +402,7 @@ must be an absolute http(s) URL with no query, fragment or credentials, written 
 `new URL(resource).href` writes it, because clients must send exactly that string). Its path must be its
 own: not the origin root, and not overlapping `mcp.resource`'s path or another entry's. Origins are not
 compared, because the validator sees only the request path. `clientIds` must name at least one client.
+An entry left unset is skipped instead (see [Values left unset](#values-left-unset)).
 
 ### Static clients
 
@@ -431,6 +432,25 @@ For a first-party app a static client beats the alternatives. DCR mints a random
 the id differs per environment and changes if the client table is lost, and pre-registering needs the
 registration endpoint open. A CIMD document hosted on the issuer's own origin works, but the first
 authorization on each node fetches it back over the network through the SSRF guard.
+
+### Values left unset
+
+A `resource` or redirect URI that is empty, or still a `${VAR}` because the variable is not set, counts as
+not configured. That lets one config ship to environments that do not serve the app:
+
+- An `additionalResources` entry whose `resource` is unset is skipped. It claims no path, serves no PRM,
+  and no token can name it.
+- An unset redirect URI is dropped from its static client, and a client left with none is skipped, so it
+  gets `invalid_client`.
+
+Each skip logs one warning naming the key, and the rest of the plugin loads: providers, the default
+resource and the other entries. A value that is set but malformed still stops the plugin from loading, as
+do an empty `redirectUris` list and an unset `clientId` or `clientIds` entry.
+
+The plugin expands `${VAR}` only when it is the whole value. In a list, write it in block style
+(`- ${VAR}`) or quote it (`["${VAR}"]`): YAML cannot parse an unquoted `${VAR}` inside `[...]`. And when
+an app reads the same variable for `withMCPAuth(handler, { resource })`, it must not pass it through
+unset: `resource: undefined` guards the default resource, not nothing.
 
 ### Rolling out
 

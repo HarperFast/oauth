@@ -3,7 +3,9 @@
  * are substituted with values from process.env when the plugin loads under
  * Harper v5. Boots a real Harper instance with the OAuth plugin installed
  * (via npm pack into the fixture) and asserts the substituted client_id
- * appears on the authorization redirect.
+ * appears on the authorization redirect, and that an MCP additional resource
+ * and static client whose variables are unset or empty are skipped rather
+ * than stopping the plugin from loading.
  */
 import { suite, test, before, after } from 'node:test';
 import { strictEqual } from 'node:assert/strict';
@@ -24,11 +26,14 @@ const EXPECTED_CLIENT_SECRET = 'integration-test-client-secret';
 
 suite('OAuth plugin env-var substitution under Harper v5', (ctx: ContextWithHarper) => {
 	before(async () => {
+		// Harper inherits this process's env, so make sure the variable really is unset.
+		delete process.env.OAUTH_TEST_UNSET_APP_RESOURCE;
 		await setupHarperWithFixture(ctx, fixturePath, {
 			harperBinPath: getHarperBinPath(),
 			env: {
 				OAUTH_TEST_CLIENT_ID: EXPECTED_CLIENT_ID,
 				OAUTH_TEST_CLIENT_SECRET: EXPECTED_CLIENT_SECRET,
+				OAUTH_TEST_EMPTY_APP_REDIRECT_URI: '',
 			},
 			config: {
 				logging: { stdStreams: true },
@@ -58,5 +63,20 @@ suite('OAuth plugin env-var substitution under Harper v5', (ctx: ContextWithHarp
 			EXPECTED_CLIENT_ID,
 			'client_id was not substituted from ${OAUTH_TEST_CLIENT_ID}'
 		);
+	});
+
+	test('an additional resource and static client whose variables are unset or empty are skipped', async () => {
+		const prm = await fetch(`${ctx.harper.httpURL}/.well-known/oauth-protected-resource/mcp`);
+		strictEqual(prm.status, 200, 'MCP still serves its default resource');
+		strictEqual(((await prm.json()) as any).resource, 'https://mcp.test/mcp');
+
+		const authorize = new URL(`${ctx.harper.httpURL}/oauth/mcp/authorize`);
+		authorize.searchParams.set('client_id', 'test-native-app');
+		authorize.searchParams.set('redirect_uri', 'https://app.test/callback');
+		authorize.searchParams.set('response_type', 'code');
+		const response = await fetch(authorize, { redirect: 'manual' });
+		const body = (await response.json()) as any;
+		strictEqual(response.status, 400, JSON.stringify(body));
+		strictEqual(body.error, 'invalid_client', 'the skipped static client cannot start a sign-in');
 	});
 });

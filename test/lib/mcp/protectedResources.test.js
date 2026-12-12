@@ -42,8 +42,9 @@ describe('normalizeAdditionalResources', () => {
 	it('rejects a resource that is not an absolute http(s) URL without query, fragment, or credentials', () => {
 		for (const resource of [
 			undefined,
+			null,
 			42,
-			'${APP_RESOURCE}',
+			'${APP_RESOURCE}/app',
 			'/app',
 			'ftp://app.example.com/app',
 			'https://app.example.com/app?x=1',
@@ -56,6 +57,44 @@ describe('normalizeAdditionalResources', () => {
 				String(resource)
 			);
 		}
+	});
+
+	it('skips an entry whose resource is blank or an unset ${VAR}, warning once, and keeps the rest', () => {
+		const OTHER = 'https://app.example.com/other';
+		for (const resource of ['', '   ', '${APP_RESOURCE}', ' ${APP_RESOURCE} ']) {
+			const warnings = [];
+			const cfg = {
+				enabled: true,
+				issuer: ISSUER,
+				additionalResources: [
+					{ resource, clientIds: ['native-app'] },
+					{ resource: OTHER, clientIds: ['b'] },
+				],
+			};
+			normalizeAdditionalResources(cfg, { warn: (message) => warnings.push(message) });
+			assert.deepEqual(cfg.additionalResources, [{ resource: OTHER, clientIds: ['b'] }], JSON.stringify(resource));
+			assert.equal(warnings.length, 1);
+			assert.ok(warnings[0].includes(`additionalResources[0].resource is not set (got ${JSON.stringify(resource)})`));
+			assert.deepEqual(
+				resourcePathTable(cfg)
+					.entries.map((entry) => entry.target.resource)
+					.sort(),
+				[`${ISSUER}/mcp`, OTHER].sort(),
+				'the skipped entry claims no path'
+			);
+		}
+		assert.deepEqual(normalized([{ resource: '${APP_RESOURCE}', clientIds: ['a'] }]).additionalResources, []);
+	});
+
+	it('still rejects a malformed entry after a skipped one', () => {
+		assert.throws(
+			() =>
+				normalized([
+					{ resource: '${APP_RESOURCE}', clientIds: ['a'] },
+					{ resource: 'https://app.example.com/app?x=1', clientIds: ['b'] },
+				]),
+			/additionalResources\[1\]\.resource must be an absolute/
+		);
 	});
 
 	it('does not echo credentials from a rejected resource', () => {

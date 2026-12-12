@@ -346,8 +346,8 @@ export async function handleApplication(scope: Scope): Promise<void> {
 			}
 		}
 		if (mcpConfig?.enabled) {
-			normalizeAdditionalResources(mcpConfig);
-			normalizeStaticClients(mcpConfig);
+			normalizeAdditionalResources(mcpConfig, logger);
+			normalizeStaticClients(mcpConfig, logger);
 		}
 		// client_credentials mints tokens for headless agents with no human in
 		// the loop, so its prerequisites are startup errors, not runtime 4xxs:
