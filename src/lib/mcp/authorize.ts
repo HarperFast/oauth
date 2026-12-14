@@ -46,6 +46,7 @@ import {
 	readBrowserSecret,
 } from './consentBinding.ts';
 import { resolveIssuer, resolveResource } from './wellKnown.ts';
+import { findProtectedResource, resourceAdmitsClient, type ProtectedResource } from './protectedResources.ts';
 import { renderSessionAuthorize } from './sessionLogin.ts';
 import type { HookManager } from '../hookManager.ts';
 
@@ -136,18 +137,26 @@ export function redirectUriMatches(requested: string, registered: string[]): boo
 	return false;
 }
 
-function validateCanonicalResource(resource: string, mcpConfig: MCPConfig, request: Request): string | null {
+function validateCanonicalResource(
+	resource: string,
+	clientId: string,
+	mcpConfig: MCPConfig,
+	request: Request
+): ProtectedResource | string {
 	try {
 		const url = new URL(resource);
 		if (url.hash) return 'resource must not contain a fragment';
 	} catch {
 		return 'resource is not a valid URI';
 	}
-	const expected = resolveResource(request, mcpConfig);
-	if (resource !== expected) {
-		return `resource does not match this server (expected ${expected})`;
+	const target = findProtectedResource(resource, request, mcpConfig);
+	if (!target) {
+		return `resource does not match this server (expected ${resolveResource(request, mcpConfig)})`;
 	}
-	return null;
+	if (!resourceAdmitsClient(target, clientId)) {
+		return 'resource is not available to this client';
+	}
+	return target;
 }
 
 function buildClientErrorRedirect(
@@ -229,7 +238,8 @@ export function buildInterstitialPage(
 	client: MCPClientRecord,
 	redirectUri: string,
 	confirmToken: string,
-	confirmPath: string
+	confirmPath: string,
+	resource?: string
 ): string {
 	const clientName = escapeHtml(client.client_name ?? client.client_id);
 	// redirect_uri was validated upstream, but render defensively — an
@@ -300,6 +310,7 @@ button:hover{background:#004499}
 <div class="info">
 ${clientIdSection}
 <p>Redirect hostname: <strong>${redirectHostname}</strong></p>
+${resource ? `<p>Access to: <strong>${escapeHtml(resource)}</strong></p>` : ''}
 ${clientUriSection}
 </div>
 ${loopbackWarning}
@@ -474,9 +485,9 @@ export async function handleAuthorize(
 	if (!query.resource) {
 		return redirect('invalid_target', 'resource is required (RFC 8707)');
 	}
-	const resourceErr = validateCanonicalResource(query.resource, mcpConfig, request);
-	if (resourceErr) {
-		return redirect('invalid_target', resourceErr);
+	const requested = validateCanonicalResource(query.resource, query.client_id, mcpConfig, request);
+	if (typeof requested === 'string') {
+		return redirect('invalid_target', requested);
 	}
 
 	// Bind the token-endpoint authentication method permitted now: the code
@@ -502,8 +513,9 @@ export async function handleAuthorize(
 		return renderSessionAuthorize(request, client, mcpState, mcpConfig, hookManager, logger);
 	}
 
-	// CIMD clients: show the interstitial confirmation page before redirecting.
-	if (client._cimd) {
+	// CIMD clients, and loopback redirects for a resource limited to listed clients (any local
+	// process can claim a loopback port and send a listed client_id), confirm before redirecting.
+	if (client._cimd || (!requested.isDefault && isLoopbackRedirect(query.redirect_uri))) {
 		// Select the provider now so we can generate a confirm token bound to it.
 		const selection = selectMCPProvider(mcpConfig, providers);
 		if ('error' in selection) {
@@ -527,15 +539,15 @@ export async function handleAuthorize(
 			});
 		} catch (error) {
 			logger?.error?.(
-				'MCP authorize: failed to generate CIMD confirm token:',
+				'MCP authorize: failed to generate the confirm token:',
 				error instanceof Error ? error.message : String(error)
 			);
-			return redirect('server_error', 'Failed to initialize CIMD confirmation');
+			return redirect('server_error', 'Failed to initialize the confirmation page');
 		}
 
-		logger?.info?.(`MCP authorize: CIMD client=${query.client_id}; showing interstitial page`);
+		logger?.info?.(`MCP authorize: client=${query.client_id}; showing interstitial page`);
 
-		const html = buildInterstitialPage(client, query.redirect_uri, confirmToken, '/oauth/mcp/confirm');
+		const html = buildInterstitialPage(client, query.redirect_uri, confirmToken, '/oauth/mcp/confirm', query.resource);
 		return {
 			status: 200,
 			headers: {
@@ -644,7 +656,7 @@ export async function handleAuthorizeConfirm(
 		};
 	}
 
-	logger?.info?.(`MCP confirm: proceeding with CIMD authorization for client=${mcpState.clientId}`);
+	logger?.info?.(`MCP confirm: user confirmed; proceeding with authorization for client=${mcpState.clientId}`);
 
 	return performUpstreamRedirect(request, mcpState, providers, mcpConfig, logger);
 }

@@ -297,6 +297,8 @@ export async function handleCallback(
 	providerName: string,
 	opts?: {
 		mcpConfig?: MCPConfig;
+		/** The live MCP config, re-read just before an authorization code is minted. */
+		getMCPConfig?: () => MCPConfig | undefined;
 		logger?: Logger;
 		allowUnverifiedClaimInheritance?: boolean;
 		/** The live allowlist, or a getter for it: re-read before a code is issued. */
@@ -304,6 +306,7 @@ export async function handleCallback(
 	}
 ): Promise<any> {
 	const { mcpConfig, logger, allowUnverifiedClaimInheritance = false, handoffOrigins = [] } = opts ?? {};
+	const getMCPConfig = opts?.getMCPConfig ?? (() => mcpConfig);
 	const currentHandoffOrigins = typeof handoffOrigins === 'function' ? handoffOrigins : () => handoffOrigins;
 	// Get query parameters from target
 	const code = target.get?.('code');
@@ -370,7 +373,7 @@ export async function handleCallback(
 	// (same generic response; nothing in a mis-purposed token is trusted,
 	// including its mcp redirect_uri).
 	if (tokenData._confirm) {
-		logger?.warn?.('CIMD confirm token presented as upstream OAuth state; rejecting');
+		logger?.warn?.('MCP confirm token presented as upstream OAuth state; rejecting');
 		const loginUrl = `/oauth/${providerName}/login?error=session_expired`;
 		return { status: 302, headers: { Location: loginUrl } };
 	}
@@ -822,7 +825,7 @@ export async function handleCallback(
 					);
 				}
 				if (mcpState) {
-					return handleMCPCallback(request, mcpState, quarantinePrincipal, mcpConfig ?? {}, logger);
+					return handleMCPCallback(request, mcpState, quarantinePrincipal, mcpConfig ?? {}, logger, getMCPConfig);
 				}
 				if (handoff || request.session) {
 					const now = Date.now();
@@ -889,7 +892,7 @@ export async function handleCallback(
 		// exchanged for it in Stage 4) is bound to the correct identity.
 		if (mcpState) {
 			// Browser binding already verified above, before the code exchange.
-			return handleMCPCallback(request, mcpState, resolvedUser, mcpConfig ?? {}, logger);
+			return handleMCPCallback(request, mcpState, resolvedUser, mcpConfig ?? {}, logger, getMCPConfig);
 		}
 
 		// Store in session if available

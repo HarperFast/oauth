@@ -601,6 +601,207 @@ describe('withMCPAuth — happy path', () => {
 	});
 });
 
+describe('withMCPAuth — resource option (additional protected resources)', () => {
+	const APP = 'https://app.example.com/app';
+	const APP_PRM = 'https://app.example.com/.well-known/oauth-protected-resource/app';
+	const appConfig = (clientIds = ['native-app']) => ({
+		...config,
+		additionalResources: [{ resource: APP, clientIds }],
+	});
+	const appToken = (overrides = {}) => mint({ audience: APP, clientId: 'native-app', ...overrides });
+	const appOpts = (extra = {}) => opts({ getConfig: () => appConfig(), resource: APP, ...extra });
+
+	it('rejects a resource that is neither a string nor unset at wrap time', () => {
+		for (const resource of [42, {}, true]) {
+			assert.throws(() => withMCPAuth(spyHandler().handler, opts({ resource })), TypeError);
+		}
+	});
+
+	it('denies every request when resource is passed but unset, as process.env.X is when X is unset', async () => {
+		// The app's additional resource was skipped (its variable unset), so nothing owns /app.
+		for (const resource of [undefined, null, '', '   ', '${APP_RESOURCE}']) {
+			const { handler, calls } = spyHandler();
+			const wrapped = withMCPAuth(handler, opts({ resource }));
+			for (const authorization of [`Bearer ${mint()}`, undefined]) {
+				const res = await wrapped(req(authorization, { pathname: '/app/x' }), NEXT);
+				assert.equal(res.status, 401, JSON.stringify(resource));
+				assert.equal(res.headers['WWW-Authenticate'], 'Bearer');
+				assert.equal(JSON.parse(res.body).error_description, 'the resource this route serves is not configured');
+			}
+			assert.equal(calls.length, 0);
+		}
+	});
+
+	it('guards the default resource when the resource option is omitted', async () => {
+		const { handler, calls } = spyHandler();
+		const res = await withMCPAuth(handler, opts())(req(`Bearer ${mint()}`, { pathname: '/app/x' }), NEXT);
+		assert.equal(res.status, 200);
+		assert.equal(calls[0].request.mcp.aud, RESOURCE);
+	});
+
+	it('applies an injected resource list edited in place', async () => {
+		const live = appConfig();
+		const wrapped = withMCPAuth(spyHandler().handler, opts({ getConfig: () => live, resource: APP }));
+		const send = () => wrapped(req(`Bearer ${appToken()}`, { pathname: '/app/x' }), NEXT);
+		assert.equal((await send()).status, 200);
+		live.additionalResources.splice(0, 1);
+		const res = await send();
+		assert.equal(res.status, 401);
+		assert.equal(res.headers['WWW-Authenticate'], 'Bearer');
+	});
+
+	it('reads the resource option once, so changing it after wrapping changes nothing', async () => {
+		const options = appOpts();
+		const wrapped = withMCPAuth(spyHandler().handler, options);
+		const status = async (token) => (await wrapped(req(`Bearer ${token}`, { pathname: '/tools/x' }), NEXT)).status;
+		assert.equal(await status(appToken()), 200);
+		assert.equal(await status(mint()), 401);
+		options.resource = undefined;
+		assert.equal(await status(mint()), 401, 'a cleared binding does not fall back to the default resource');
+		delete options.resource;
+		assert.equal(await status(mint()), 401);
+		assert.equal(await status(appToken()), 200);
+
+		const unset = opts({ getConfig: () => appConfig(), resource: undefined });
+		const unsetRoute = withMCPAuth(spyHandler().handler, unset);
+		unset.resource = APP;
+		const res = await unsetRoute(req(`Bearer ${appToken()}`, { pathname: '/tools/x' }), NEXT);
+		assert.equal(res.status, 401);
+	});
+
+	it("serves a listed client's token for the guarded resource", async () => {
+		const { handler, calls } = spyHandler();
+		const res = await withMCPAuth(handler, appOpts())(req(`Bearer ${appToken()}`, { pathname: '/app/x' }), NEXT);
+		assert.equal(res.status, 200);
+		assert.equal(calls[0].request.mcp.aud, APP);
+		assert.equal(calls[0].request.mcp.client_id, 'native-app');
+	});
+
+	it("rejects a default-resource token and points the challenge at the guarded resource's PRM", async () => {
+		const { handler, calls } = spyHandler();
+		const res = await withMCPAuth(handler, appOpts())(req(`Bearer ${mint()}`, { pathname: '/app/x' }), NEXT);
+		assert.equal(res.status, 401);
+		assert.equal(res.headers['WWW-Authenticate'], `Bearer resource_metadata="${APP_PRM}"`);
+		assert.equal(calls.length, 0);
+	});
+
+	it('rejects a token whose client the resource no longer lists', async () => {
+		const { handler, calls } = spyHandler();
+		const wrapped = withMCPAuth(handler, appOpts({ getConfig: () => appConfig(['someone-else']) }));
+		const res = await wrapped(req(`Bearer ${appToken()}`, { pathname: '/app/x' }), NEXT);
+		assert.equal(res.status, 401);
+		assert.match(JSON.parse(res.body).error_description, /client is not permitted/);
+		assert.equal(calls.length, 0);
+	});
+
+	it('denies every request when the guarded resource is not configured', async () => {
+		const { handler, calls } = spyHandler();
+		const wrapped = withMCPAuth(handler, appOpts({ getConfig: () => config }));
+		const res = await wrapped(req(`Bearer ${appToken()}`, { pathname: '/app/x' }), NEXT);
+		assert.equal(res.status, 401);
+		assert.match(JSON.parse(res.body).error_description, /not configured/);
+		assert.equal(res.headers['WWW-Authenticate'], 'Bearer', 'no PRM is served for it, so none is advertised');
+		assert.equal(calls.length, 0);
+	});
+
+	it('applies a policy change that lands while the token is being verified', async () => {
+		for (const changed of [appConfig(['someone-else']), config]) {
+			let current = appConfig();
+			const { handler, calls } = spyHandler();
+			const wrapped = withMCPAuth(
+				handler,
+				appOpts({
+					getConfig: () => current,
+					keyStore: {
+						async getAllPublicKeys() {
+							current = changed;
+							return [key];
+						},
+					},
+				})
+			);
+			const res = await wrapped(req(`Bearer ${appToken()}`, { pathname: '/app/x' }), NEXT);
+			assert.equal(res.status, 401);
+			assert.equal(calls.length, 0);
+		}
+	});
+
+	it('applies an allowlist edited in place while the user lookup awaits, cold and warm', async () => {
+		const live = appConfig();
+		const ids = live.additionalResources[0].clientIds;
+		let delist = false;
+		const getUser = async () => {
+			if (delist) ids.splice(0, ids.length, 'someone-else');
+			return { username: 'alice', role: { permission: {} } };
+		};
+		for (const warm of [false, true]) {
+			ids.splice(0, ids.length, 'native-app');
+			delist = false;
+			const { handler, calls } = spyHandler();
+			const wrapped = withMCPAuth(handler, appOpts({ getConfig: () => live, getUser }));
+			const token = appToken();
+			if (warm) assert.equal((await wrapped(req(`Bearer ${token}`, { pathname: '/app/x' }), NEXT)).status, 200);
+			delist = true;
+			const res = await wrapped(req(`Bearer ${token}`, { pathname: '/app/x' }), NEXT);
+			assert.equal(res.status, 401, warm ? 'warm' : 'cold');
+			assert.equal(calls.length, warm ? 1 : 0);
+		}
+	});
+
+	it('applies a config swapped while the user lookup awaits on a warm token', async () => {
+		let current = appConfig();
+		let swap = false;
+		const keys = [key];
+		const { handler, calls } = spyHandler();
+		const wrapped = withMCPAuth(
+			handler,
+			appOpts({
+				getConfig: () => current,
+				keyStore: {
+					async getAllPublicKeys() {
+						return keys;
+					},
+				},
+				getUser: async () => {
+					if (swap) current = appConfig(['someone-else']);
+					return { username: 'alice', role: { permission: {} } };
+				},
+			})
+		);
+		const token = appToken();
+		assert.equal((await wrapped(req(`Bearer ${token}`, { pathname: '/app/x' }), NEXT)).status, 200);
+		// Only the memo can still verify the token now.
+		keys[0] = makeKey();
+		swap = true;
+		const res = await wrapped(req(`Bearer ${token}`, { pathname: '/app/x' }), NEXT);
+		assert.equal(res.status, 401);
+		assert.match(JSON.parse(res.body).error_description, /client is not permitted/);
+		assert.equal(calls.length, 1);
+	});
+
+	it("advertises no additional resource's PRM while MCP is disabled", async () => {
+		const { handler, calls } = spyHandler();
+		const wrapped = withMCPAuth(handler, appOpts({ getConfig: () => ({ ...appConfig(), enabled: false }) }));
+		const res = await wrapped(req(undefined, { pathname: '/app/x' }), NEXT);
+		assert.equal(res.status, 401);
+		assert.equal(res.headers['WWW-Authenticate'], 'Bearer');
+		assert.equal(calls.length, 0);
+	});
+
+	it("denies a route bound to one resource but mounted under another's path", async () => {
+		const { handler, calls } = spyHandler();
+		const unbound = withMCPAuth(handler, opts({ getConfig: () => appConfig() }));
+		const onApp = await unbound(req(`Bearer ${mint()}`, { pathname: '/app/x' }), NEXT);
+		assert.equal(onApp.status, 401);
+		assert.match(JSON.parse(onApp.body).error_description, /another resource/);
+		const onMcp = await withMCPAuth(handler, appOpts())(req(`Bearer ${appToken()}`, { pathname: '/mcp' }), NEXT);
+		assert.equal(onMcp.status, 401);
+		assert.equal(calls.length, 0);
+		const elsewhere = await unbound(req(`Bearer ${mint()}`, { pathname: '/tools' }), NEXT);
+		assert.equal(elsewhere.status, 200, "a path no resource owns keeps today's behavior");
+	});
+});
+
 describe('withMCPAuth — default-group registration (path option)', () => {
 	it('falls through (calls next) for a path it does not own', async () => {
 		const { handler, calls } = spyHandler();

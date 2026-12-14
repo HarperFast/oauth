@@ -92,6 +92,7 @@ import { isAssertionAlgorithm } from './clientAuthMethod.ts';
 import { publicKeySetFromDocument } from './clientKeySet.ts';
 import { MCPClientStore } from './clientStore.ts';
 import { createRateLimiter } from './rateLimit.ts';
+import { findStaticClient } from './staticClients.ts';
 import {
 	LEGACY_DEFAULT_GRANT_TYPES,
 	filterGrantTypes,
@@ -1279,6 +1280,7 @@ export function cimdEnabled(cimdConfig: unknown): boolean {
 
 /**
  * Resolve a client by client_id:
+ * - A client in `mcp.staticClients` → its configured record.
  * - URL-shaped client_ids (isCimdClientId) → CIMD resolution.
  * - Everything else → DCR lookup via MCPClientStore.
  *
@@ -1294,6 +1296,8 @@ export async function resolveClient(
 	// An over-length client_id is never a real client — reject before it becomes
 	// a CIMD fetch-limiter key or a store lookup (unknown-client null, no leak).
 	if (clientId.length > MAX_CLIENT_ID_LENGTH) return null;
+	const staticClient = findStaticClient(clientId, mcpConfig);
+	if (staticClient) return staticClient;
 	const cimdConfig = mcpConfig?.clientIdMetadataDocuments;
 	if (cimdEnabled(cimdConfig) && isCimdClientId(clientId)) {
 		return resolveCimdClient(

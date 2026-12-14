@@ -23,6 +23,7 @@ import { MCPAuthCodeStore } from './authCodeStore.ts';
 import { isClientAuthMethod } from './clientAuthMethod.ts';
 import { redactQuarantinePrincipal } from '../quarantinePrincipal.ts';
 import { resolveIssuer } from './wellKnown.ts';
+import { grantResourceAdmitsClient } from './protectedResources.ts';
 
 type Redirect = {
 	status: 302;
@@ -65,14 +66,16 @@ function buildErrorRedirect(
  * human-session branch would apply is also reflected on the auth code
  * (and downstream JWT in Stage 4).
  *
- * `mcpConfig` is used to resolve the issuer (RFC 9207 `iss` on the redirect).
+ * `mcpConfig` is used to resolve the issuer (RFC 9207 `iss` on the redirect). `getConfig` returns the
+ * live config, against which the resource allowlist is checked just before the code is minted.
  */
 export async function handleMCPCallback(
 	request: Request,
 	mcpState: MCPAuthorizeState,
 	userIdentifier: string,
 	mcpConfig: MCPConfig,
-	logger?: Logger
+	logger?: Logger,
+	getConfig: () => MCPConfig | undefined = () => mcpConfig
 ): Promise<Redirect> {
 	const issuer = resolveIssuer(request as any, mcpConfig);
 	// Defense in depth: the caller rejects unbound (pre-activation) states
@@ -82,6 +85,16 @@ export async function handleMCPCallback(
 			mcpState.redirectUri,
 			'invalid_request',
 			'Authorization request predates client authentication binding; start authorization again',
+			mcpState.clientState,
+			issuer
+		);
+	}
+	const live = getConfig();
+	if (!live?.enabled || !grantResourceAdmitsClient(mcpState.resource, mcpState.clientId, request as any, live)) {
+		return buildErrorRedirect(
+			mcpState.redirectUri,
+			'invalid_target',
+			'resource is not available to this client',
 			mcpState.clientState,
 			issuer
 		);

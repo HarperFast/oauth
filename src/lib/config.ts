@@ -7,6 +7,7 @@
 import { OAuthProvider } from './OAuthProvider.ts';
 import { getProvider } from './providers/index.ts';
 import { redactSecrets } from './redact.ts';
+import { isUnresolvedEnvPlaceholder } from './envPlaceholder.ts';
 import { algFromPrivateKeyPem } from './mcp/keyStore.ts';
 import { isCimdClientId, cimdEnabled } from './mcp/cimd.ts';
 import { resolveAzureIssuerBinding, isAzureJwksUri, AzureIssuerBindingError } from './azureIssuer.ts';
@@ -59,19 +60,7 @@ export function expandEnvVarsDeep<T>(value: T): T {
 	return value;
 }
 
-/**
- * True when `value` has the shape of an unexpanded `${VAR_NAME}` placeholder
- * (surrounding whitespace tolerated). This is a SHAPE check only — it cannot
- * distinguish a placeholder {@link expandEnvVar} left untouched because the
- * variable was unset from a resolved value that genuinely IS that literal
- * text (e.g. an environment variable deliberately set to the string
- * `${X}`). Callers rely on the former being the overwhelmingly common case
- * when this runs on output that has already passed through
- * `expandEnvVar`/`expandEnvVarsDeep`.
- */
-export function isUnresolvedEnvPlaceholder(value: unknown): boolean {
-	return typeof value === 'string' && /^\$\{[^}]*\}$/.test(value.trim());
-}
+export { isUnresolvedEnvPlaceholder };
 
 /**
  * Coerce a config value that documents a boolean but may arrive as an

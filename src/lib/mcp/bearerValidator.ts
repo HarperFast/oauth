@@ -9,8 +9,15 @@ import type { Logger, MCPConfig, Request } from '../../types.ts';
 import { OAuthResource } from '../resource.ts';
 import { isQuarantinePrincipal } from '../quarantinePrincipal.ts';
 import { MCPKeyStore } from './keyStore.ts';
-import { resolveIssuer, resolveResource } from './wellKnown.ts';
+import { resolveIssuer } from './wellKnown.ts';
 import { emitMCPAuditEvent, type MCPTokenRejectedAuditPayload } from './audit.ts';
+import {
+	resourceAdmitsClient,
+	resourceOwningPath,
+	resourcePathTable,
+	type ResourcePath,
+	type ResourceTable,
+} from './protectedResources.ts';
 import { getRequestPathname, hasAmbiguousPathSegments, verifyMCPAccessToken, type KeySource } from './withMCPAuth.ts';
 
 interface MCPBearerValidationResult {
@@ -63,16 +70,6 @@ function extractUnverifiedIssuer(token: string): string | undefined {
 	}
 }
 
-function extractResourcePathname(resourceUrl: string): string | null {
-	try {
-		const { pathname } = new URL(resourceUrl);
-		const normalized = pathname.length > 1 && pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
-		return normalized || '/';
-	} catch {
-		return null;
-	}
-}
-
 function isCredentialRejectionError(err: unknown): err is Error {
 	return (
 		err instanceof Error &&
@@ -92,11 +89,10 @@ export function createMCPBearerValidator(options: MCPBearerValidatorOptions = {}
 	const verifiedTokenMemo = new Map<string, any>();
 	let cachedCfg: MCPConfig | undefined;
 	let cachedIssuerInput: string | undefined;
-	let cachedResourceInput: string | undefined;
 	let cachedIssuer: string | undefined;
-	let cachedResource: string | undefined;
-	let cachedResourcePathname: string | null | undefined;
-	let cachedResourcePrefix: string | undefined;
+	let cachedResourceInput: unknown;
+	let cachedAdditionalInput: unknown;
+	let cachedTable: ResourceTable | undefined;
 	let loggedSyncError = false;
 	let warnedQuarantineSubject = false;
 
@@ -106,9 +102,8 @@ export function createMCPBearerValidator(options: MCPBearerValidatorOptions = {}
 	): Promise<MCPBearerValidationResult | undefined> | undefined {
 		let cfg: MCPConfig | undefined;
 		let issuer: string;
-		let resource: string;
-		let resourcePathname: string | null;
-		let resourcePrefix: string | undefined;
+		let owner: ResourcePath;
+		let table: ResourceTable;
 		let requestPathname: string | undefined;
 		try {
 			cfg = getConfig();
@@ -120,37 +115,28 @@ export function createMCPBearerValidator(options: MCPBearerValidatorOptions = {}
 				cfg !== cachedCfg ||
 				cfg.issuer !== cachedIssuerInput ||
 				cfg.resource !== cachedResourceInput ||
+				cfg.additionalResources !== cachedAdditionalInput ||
 				!cachedIssuer ||
-				!cachedResource ||
-				cachedResourcePathname === undefined
+				!cachedTable
 			) {
-				const nextIssuer = resolveIssuer({} as any, cfg);
-				const nextResource = resolveResource({} as any, cfg);
-				const nextResourcePathname = extractResourcePathname(nextResource);
-				const nextResourcePrefix =
-					nextResourcePathname && nextResourcePathname !== '/' ? `${nextResourcePathname}/` : undefined;
+				cachedIssuer = resolveIssuer({} as any, cfg);
+				cachedTable = resourcePathTable(cfg);
 				cachedCfg = cfg;
 				cachedIssuerInput = cfg.issuer;
 				cachedResourceInput = cfg.resource;
-				cachedIssuer = nextIssuer;
-				cachedResource = nextResource;
-				cachedResourcePathname = nextResourcePathname;
-				cachedResourcePrefix = nextResourcePrefix;
+				cachedAdditionalInput = cfg.additionalResources;
+			} else if (cachedTable.editable) {
+				cachedTable = resourcePathTable(cfg);
 			}
 			issuer = cachedIssuer;
-			resource = cachedResource;
-			resourcePathname = cachedResourcePathname;
-			resourcePrefix = cachedResourcePrefix;
+			table = cachedTable;
 
 			requestPathname = getRequestPathname(request);
 			const p = requestPathname ?? '/';
-			if (
-				resourcePathname === '/' ||
-				hasAmbiguousPathSegments(p) ||
-				(resourcePathname !== null && p !== resourcePathname && (!resourcePrefix || !p.startsWith(resourcePrefix)))
-			) {
-				return undefined;
-			}
+			if (hasAmbiguousPathSegments(p)) return undefined;
+			const found = resourceOwningPath(table, p);
+			if (!found) return undefined;
+			owner = found;
 
 			const memoHit = verifiedTokenMemo.get(token);
 			if (!memoHit || memoHit.issuer !== issuer) {
@@ -171,6 +157,7 @@ export function createMCPBearerValidator(options: MCPBearerValidatorOptions = {}
 		}
 
 		const activeCfg = cfg;
+		const resource = owner.target.resource;
 		const logger = options.logger ?? OAuthResource.logger;
 		const emitAudit = options.emitAudit ?? emitMCPAuditEvent;
 		const keyStore: KeySource = options.keyStore ?? (defaultKeyStore ??= new MCPKeyStore(logger));
@@ -195,7 +182,7 @@ export function createMCPBearerValidator(options: MCPBearerValidatorOptions = {}
 					throw credentialRejection(reason);
 				};
 
-				if (resourcePathname === null) {
+				if (owner.pathname === null) {
 					return reject('MCP resource URL is invalid');
 				}
 
@@ -225,6 +212,20 @@ export function createMCPBearerValidator(options: MCPBearerValidatorOptions = {}
 						);
 					}
 					return reject('unverified subject cannot authenticate as a Harper user');
+				}
+				// Re-read: the policy may have changed while verification awaited.
+				const liveCfg = getConfig();
+				let liveOwner: ResourcePath | undefined = owner;
+				if (liveCfg !== activeCfg || !liveCfg?.enabled || resourcePathTable(liveCfg) !== table) {
+					liveOwner = liveCfg?.enabled
+						? resourceOwningPath(resourcePathTable(liveCfg), requestPathname ?? '/')
+						: undefined;
+				}
+				if (liveOwner?.target.resource !== resource) {
+					return reject('the resource for this path changed during validation');
+				}
+				if (!resourceAdmitsClient(liveOwner.target, verified.claims.client_id)) {
+					return reject('client is not permitted for this resource');
 				}
 
 				const authExpiresAt =

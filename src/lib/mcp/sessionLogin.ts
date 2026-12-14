@@ -15,6 +15,7 @@ import {
 	readBrowserSecret,
 } from './consentBinding.ts';
 import { handleMCPCallback } from './callback.ts';
+import { grantResourceAdmitsClient } from './protectedResources.ts';
 import { escapeHtml, isLoopbackRedirect } from './authorize.ts';
 import { resolveIssuer } from './wellKnown.ts';
 import { issueSessionConsent, redeemSessionConsent, SESSION_CONSENT_TOKEN_PATTERN } from './sessionConsentStore.ts';
@@ -163,7 +164,14 @@ export async function renderSessionAuthorize(
 	const clientName = client.client_name ?? client.client_id;
 	const decision = hookManager
 		? await hookManager.callOnMCPSessionAuthorize(
-				{ user, clientId: state.clientId, clientName, scope: state.scope, phase: 'consent' },
+				{
+					user,
+					clientId: state.clientId,
+					clientName,
+					resource: state.resource,
+					scope: state.scope,
+					phase: 'consent',
+				},
 				request
 			)
 		: { allow: true as const };
@@ -210,6 +218,7 @@ ${switchAccountLink(mcpConfig, returnPath)}
 <div class="info">
 ${clientIdHost ? `<p>Client identity: <strong>${clientIdHost}</strong></p>` : ''}
 <p>Redirect hostname: <strong>${redirectHost}</strong></p>
+<p>Access to: <strong>${escapeHtml(state.resource)}</strong></p>
 </div>
 ${
 	loopback
@@ -249,7 +258,8 @@ export async function handleSessionConsentConfirm(
 	body: any,
 	mcpConfig: MCPConfig,
 	hookManager: HookManager | undefined,
-	logger?: Logger
+	logger?: Logger,
+	getConfig: () => MCPConfig | undefined = () => mcpConfig
 ): Promise<Redirect | ErrorJSON> {
 	if (!mcpConfig.sessionLogin) {
 		return errorJson(400, 'invalid_request', 'Session sign-in is not enabled');
@@ -295,12 +305,24 @@ export async function handleSessionConsentConfirm(
 		logger?.info?.(`MCP session confirm: user denied client=${consent.clientId}`);
 		return clientRedirect(request, mcpConfig, consent.state, 'access_denied', 'The user denied the request');
 	}
+	const live = getConfig();
+	if (!live?.enabled || !grantResourceAdmitsClient(consent.state.resource, consent.clientId, request as any, live)) {
+		logger?.warn?.(`MCP session confirm: resource is no longer available to client=${consent.clientId}`);
+		return clientRedirect(
+			request,
+			mcpConfig,
+			consent.state,
+			'invalid_target',
+			'resource is not available to this client'
+		);
+	}
 	const verdict = hookManager
 		? await hookManager.callOnMCPSessionAuthorize(
 				{
 					user,
 					clientId: consent.clientId,
 					clientName: consent.clientName,
+					resource: consent.state.resource,
 					scope: consent.state.scope,
 					phase: 'approve',
 				},
@@ -317,5 +339,5 @@ export async function handleSessionConsentConfirm(
 			verdict.description ?? 'This account cannot authorize the client'
 		);
 	}
-	return handleMCPCallback(request, consent.state, user, mcpConfig, logger);
+	return handleMCPCallback(request, consent.state, user, mcpConfig, logger, getConfig);
 }

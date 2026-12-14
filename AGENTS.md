@@ -39,6 +39,7 @@ A separate OAuth 2.1 AS surface for MCP clients (Claude Desktop, ChatGPT, headle
 - `assertionJtiStore.ts` — RFC 7523 §3 replay guard on client-assertion `jti`
 - `jwksFetcher.ts` / `keyStore.ts` / `clientKeySet.ts` — pinned, bounded `jwks_uri` fetching and key caching
 - `withMCPAuth.ts` — bearer-token guard for app routes; register it, or core auth consumes the token first
+- `protectedResources.ts` — the default resource plus `mcp.additionalResources` and their client allowlists, shared by authorize, token, the core validator, `withMCPAuth` and PRM; `staticClients.ts` — config-registered public clients, resolved before CIMD and DCR
 
 ## Non-obvious Harper gotchas
 

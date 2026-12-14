@@ -509,7 +509,7 @@ async function handleMCPTokenIssued(event, request) {
 
 ### onMCPSessionAuthorize
 
-Called in [`mcp.sessionLogin`](./mcp-oauth.md#signing-in-with-the-applications-session) mode to decide whether the user signed in to your application may authorize an MCP client. It runs twice per authorization: when the consent page renders (`phase: 'consent'`, so the page can name the account and refuse early) and when the user approves (`phase: 'approve'`, authoritative — the code is minted only if this call allows). Not registered ⇒ every signed-in user may authorize.
+Called in [`mcp.sessionLogin`](./mcp-oauth.md#signing-in-with-the-applications-session) mode to decide whether the user signed in to your application may authorize an MCP client. It runs twice per authorization: when the consent page renders (`phase: 'consent'`, so the page can name the account and refuse early) and when the user approves (`phase: 'approve'`, authoritative — the code is minted only if this call allows). Not registered ⇒ every signed-in user may authorize. With [`mcp.additionalResources`](./mcp-oauth.md#additional-protected-resources-and-first-party-clients), `resource` says which one; the client allowlist is checked before each call.
 
 **Signature:**
 
@@ -519,6 +519,7 @@ async function onMCPSessionAuthorize(
 		user: string; // Harper username of the cookie session
 		clientId: string;
 		clientName?: string;
+		resource: string; // the protected resource the client asked for: the aud of its tokens
 		scope?: string;
 		phase: 'consent' | 'approve';
 		signal: AbortSignal; // aborted once the plugin stops waiting

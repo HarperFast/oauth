@@ -74,6 +74,14 @@ export interface MCPConfig {
 	 */
 	resource?: string;
 	/**
+	 * Protected resources besides `resource`, each on its own path and limited to the clients it
+	 * lists. Normalized at load into a frozen list of canonical http(s) URIs with non-root,
+	 * non-overlapping paths: replace the list to change a resource; a `clientIds` list may be edited in place.
+	 */
+	additionalResources?: readonly MCPAdditionalResourceConfig[];
+	/** First-party public clients registered in configuration; resolved ahead of CIMD and DCR. */
+	staticClients?: MCPStaticClientConfig[];
+	/**
 	 * Authorization-server issuer URI advertised in AS metadata. Defaults to
 	 * the request origin (scheme + host) when unset.
 	 */
@@ -162,6 +170,22 @@ export interface MCPConfig {
 	 * to mint tokens.
 	 */
 	clientCredentials?: MCPClientCredentialsConfig;
+}
+
+export interface MCPAdditionalResourceConfig {
+	/** Canonical resource URI: the `aud` of its tokens and the `resource` clients request. */
+	readonly resource: string;
+	/** The only clients that may obtain tokens for this resource. */
+	readonly clientIds: string[];
+}
+
+/** An entry of `mcp.staticClients`: a public client (PKCE, no secret). */
+export interface MCPStaticClientConfig {
+	clientId: string;
+	/** https, or http on a loopback host; matched like a registered client's. */
+	redirectUris: string[];
+	/** Shown on the consent page. */
+	clientName?: string;
 }
 
 /** Configuration for the RFC 7523 client_credentials grant (#162). */
@@ -755,6 +779,8 @@ export interface MCPSessionAuthorizeInput {
 	user: string;
 	clientId: string;
 	clientName?: string;
+	/** The protected resource the client asked for (the `aud` of the tokens it will receive). */
+	resource: string;
 	scope?: string;
 	phase: 'consent' | 'approve';
 	signal: AbortSignal;
@@ -1115,9 +1141,9 @@ export interface Request extends IncomingMessage {
 export interface MCPRequestClaims {
 	/** Token subject — the end-user identifier (`sub`). */
 	sub: string;
-	/** OAuth client that obtained the token — the DCR `client_id`. */
+	/** OAuth client that obtained the token (CIMD URL, DCR id, or static client id). */
 	client_id: string;
-	/** Audience (`aud`) — the canonical MCP resource URI the token was minted for. */
+	/** Audience (`aud`): the protected resource the token was minted for. */
 	aud: string;
 	/** Space-separated granted scopes (`scope`), if any. */
 	scope?: string;
