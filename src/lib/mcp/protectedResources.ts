@@ -66,6 +66,8 @@ export interface ResourceTable {
 	pathOwners: readonly ResourcePath[];
 	byFirstSegment: ReadonlyMap<string, readonly ResourcePath[]>;
 	ownsEveryPath: ResourcePath | undefined;
+	/** The list may be edited in place, so a holder of this table must ask `resourcePathTable` again. */
+	editable: boolean;
 }
 
 interface CachedResourceTable {
@@ -147,8 +149,8 @@ export function resourcePathTable(mcpConfig: MCPConfig): ResourceTable {
 			else byFirstSegment.set(segment, [entry]);
 		}
 	}
-	const table: ResourceTable = { entries, byResource, pathOwners, byFirstSegment, ownsEveryPath };
 	const frozen = !Array.isArray(list) || (Object.isFrozen(list) && list.every((entry) => Object.isFrozen(entry)));
+	const table: ResourceTable = { entries, byResource, pathOwners, byFirstSegment, ownsEveryPath, editable: !frozen };
 	resourceTables.set(mcpConfig, {
 		resource: mcpConfig.resource,
 		issuer: mcpConfig.issuer,
@@ -179,7 +181,7 @@ export function resourceOwningPath(table: ResourceTable, path: string): Resource
 	return undefined;
 }
 
-export function resourcePathname(resource: string): string | null {
+function resourcePathname(resource: string): string | null {
 	try {
 		const { pathname } = new URL(resource);
 		const normalized = pathname.length > 1 && pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
@@ -189,7 +191,7 @@ export function resourcePathname(resource: string): string | null {
 	}
 }
 
-export function pathWithin(path: string, owner: string): boolean {
+function pathWithin(path: string, owner: string): boolean {
 	return (
 		path === owner || (path.length > owner.length && path.charCodeAt(owner.length) === 47 && path.startsWith(owner))
 	);

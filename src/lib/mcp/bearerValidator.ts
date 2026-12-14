@@ -125,6 +125,8 @@ export function createMCPBearerValidator(options: MCPBearerValidatorOptions = {}
 				cachedIssuerInput = cfg.issuer;
 				cachedResourceInput = cfg.resource;
 				cachedAdditionalInput = cfg.additionalResources;
+			} else if (cachedTable.editable) {
+				cachedTable = resourcePathTable(cfg);
 			}
 			issuer = cachedIssuer;
 			table = cachedTable;

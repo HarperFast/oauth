@@ -485,6 +485,19 @@ describe('createMCPBearerValidator — additional protected resources', () => {
 		await rejectsWith401(validator(appToken(), req({ pathname: '/app/x' })));
 	});
 
+	it('follows resources added to or removed from an unfrozen list in place', async () => {
+		const ADMIN = 'https://app.example.com/admin';
+		const live = appConfig();
+		const { validator } = makeValidator({ getConfig: () => live });
+		assert.ok(await validator(appToken(), req({ pathname: '/app/x' })));
+		const adminToken = mint({ audience: ADMIN, clientId: 'native-app' });
+		assert.equal(validator(adminToken, req({ pathname: '/admin/x' })), undefined);
+		live.additionalResources.push({ resource: ADMIN, clientIds: ['native-app'] });
+		assert.equal((await validator(adminToken, req({ pathname: '/admin/x' })))?.username, 'alice@example.com');
+		live.additionalResources.splice(0, 1);
+		assert.equal(validator(appToken(), req({ pathname: '/app/x' })), undefined, 'a removed resource owns no path');
+	});
+
 	it('applies a policy change that lands while the token is being verified', async () => {
 		for (const changed of [appConfig(['someone-else']), config]) {
 			let current = appConfig();
