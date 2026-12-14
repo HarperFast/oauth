@@ -951,6 +951,37 @@ describe('handleToken', () => {
 			assert.equal(ok.status, 200, JSON.stringify(ok.body));
 		});
 
+		it('re-reads the live config after the signing key loads, before signing or saving a code exchange', async () => {
+			const keysTable = makeTable(keys, 'kid');
+			let live;
+			let reload;
+			global.databases.oauth.harper_oauth_mcp_keys = {
+				...keysTable,
+				search: async function* (query) {
+					live = reload;
+					yield* keysTable.search(query);
+				},
+			};
+			const exchange = async (code) => {
+				resetMCPKeysTableCache();
+				seedCode(code, { resource: APP });
+				live = appConfig();
+				return handleToken({ headers: {} }, codeGrantBody(code), appConfig(), undefined, undefined, () => live);
+			};
+
+			reload = appConfig();
+			const ok = await exchange('steady-code');
+			assert.equal(ok.status, 200, JSON.stringify(ok.body));
+			assert.ok(ok.body.refresh_token);
+			const familiesBefore = families.size;
+
+			reload = appConfig(['someone-else']);
+			const res = await exchange('reload-code');
+			assert.equal(res.body.error, 'invalid_grant', JSON.stringify(res.body));
+			assert.equal(res.body.access_token, undefined);
+			assert.equal(families.size, familiesBefore, 'no refresh family saved');
+		});
+
 		it('re-reads the live config after the signing key loads, before rotating a family', async () => {
 			const token = seedFamily('live-fam', { resource: APP });
 			const familyId = `${FAMILY_ID_PREFIX}live-fam`;

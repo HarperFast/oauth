@@ -1,7 +1,7 @@
 // Run: npm run build && node --import ./test/helpers/harper-mock.mjs benchmarks/protected-resources.mjs
-// Times the paths additional resources touch, at 0, 1, 20 and 100 of them, in nanoseconds per call
-// (median of 7 runs): the core Bearer validator abstaining on a non-MCP route and accepting a default-resource
-// token, and a withMCPAuth request with a warm verified-token memo. BENCH_ROOT=<checkout> times another build.
+// Nanoseconds per call, median of 7 runs, for the paths additional resources touch. Configs are normalized as
+// the plugin normalizes them, except the column that injects a list into withMCPAuth as-is. Set
+// BENCH_ROOT=<checkout> to time another build; one without additional resources prints the first table only.
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { generateKeyPairSync } from 'node:crypto';
@@ -12,6 +12,7 @@ const { createMCPBearerValidator } = await load('dist/lib/mcp/bearerValidator.js
 const { withMCPAuth } = await load('dist/lib/mcp/withMCPAuth.js');
 const { signAccessToken } = await load('dist/lib/mcp/tokenIssuer.js');
 const { SIGNING_KEY_ID } = await load('dist/lib/mcp/keyStore.js');
+const { normalizeAdditionalResources } = await load('dist/lib/mcp/protectedResources.js').catch(() => ({}));
 
 const { publicKey, privateKey } = generateKeyPairSync('rsa', {
 	modulusLength: 2048,
@@ -34,18 +35,16 @@ const keyStore = {
 const silent = { error() {}, warn() {}, info() {}, debug() {} };
 const ISSUER = 'https://as.example.com';
 const RESOURCE = `${ISSUER}/mcp`;
-const token = signAccessToken(
-	{ issuer: ISSUER, subject: 'alice', audience: RESOURCE, clientId: 'client-123', scope: 'mcp', ttlSeconds: 3600 },
-	key
-).token;
+const mint = (audience, clientId = 'native-app') =>
+	signAccessToken({ issuer: ISSUER, subject: 'alice', audience, clientId, scope: 'mcp', ttlSeconds: 3600 }, key).token;
 const operationToken = `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ username: 'admin' })).toString('base64url')}.sig`;
 
-function config(count) {
-	const additionalResources = Array.from({ length: count }, (_, i) => ({
-		resource: `${ISSUER}/r${i}`,
-		clientIds: ['native-app', 'other-app'],
-	}));
-	return { enabled: true, issuer: ISSUER, resource: RESOURCE, ...(count > 0 ? { additionalResources } : {}) };
+function config(paths, clientIds = ['native-app', 'other-app'], normalize = true) {
+	const additionalResources = paths.map((path) => ({ resource: `${ISSUER}${path}`, clientIds: [...clientIds] }));
+	const cfg = { enabled: true, issuer: ISSUER, resource: RESOURCE };
+	if (additionalResources.length > 0) cfg.additionalResources = additionalResources;
+	if (normalize) normalizeAdditionalResources?.(cfg);
+	return cfg;
 }
 
 async function median(fn, iterations) {
@@ -56,7 +55,7 @@ async function median(fn, iterations) {
 		for (let i = 0; i < iterations; i++) await fn();
 		runs.push(Number(process.hrtime.bigint() - start) / iterations);
 	}
-	return runs.sort((a, b) => a - b)[3];
+	return Math.round(runs.sort((a, b) => a - b)[3]);
 }
 
 function medianSync(fn, iterations) {
@@ -67,43 +66,88 @@ function medianSync(fn, iterations) {
 		for (let i = 0; i < iterations; i++) fn();
 		runs.push(Number(process.hrtime.bigint() - start) / iterations);
 	}
-	return runs.sort((a, b) => a - b)[3];
+	return Math.round(runs.sort((a, b) => a - b)[3]);
 }
 
-const rows = [];
-for (const count of [0, 1, 20, 100]) {
-	const cfg = config(count);
-	const validator = createMCPBearerValidator({ getConfig: () => cfg, keyStore, logger: silent, emitAudit() {} });
+const route = (pathname) => ({ headers: {}, pathname, url: pathname });
 
-	const offRoute = { headers: {}, pathname: '/SomeTable/1', url: '/SomeTable/1' };
-	if (validator(operationToken, offRoute) !== undefined) throw new Error('the validator did not abstain');
-	const abstain = medianSync(() => validator(operationToken, offRoute), 2_000_000);
+function validatorFor(cfg) {
+	return createMCPBearerValidator({ getConfig: () => cfg, keyStore, logger: silent, emitAudit() {} });
+}
 
-	const onMcp = { headers: {}, pathname: '/mcp', url: '/mcp' };
-	if ((await validator(token, onMcp))?.username !== 'alice') throw new Error('the validator did not accept');
-	const accept = await median(() => validator(token, onMcp), 100_000);
+async function timeAbstain(cfg, pathname) {
+	const validator = validatorFor(cfg);
+	if (validator(operationToken, route(pathname)) !== undefined) throw new Error(`no abstain on ${pathname}`);
+	return medianSync(() => validator(operationToken, route(pathname)), 2_000_000);
+}
 
+async function timeAccept(cfg, token, pathname) {
+	const validator = validatorFor(cfg);
+	if ((await validator(token, route(pathname)))?.username !== 'alice') throw new Error(`no accept on ${pathname}`);
+	return median(() => validator(token, route(pathname)), 100_000);
+}
+
+async function timeGuarded(cfg, token, pathname, resource) {
 	const wrapped = withMCPAuth(() => ({ status: 200 }), {
 		getConfig: () => cfg,
 		keyStore,
 		logger: silent,
 		resolveUser: false,
+		...(resource ? { resource } : {}),
 	});
 	const request = () => ({
 		headers: { authorization: `Bearer ${token}`, host: 'as.example.com' },
-		pathname: '/mcp',
-		url: '/mcp',
+		pathname,
+		url: pathname,
 		method: 'POST',
 	});
 	const next = () => ({ status: 404 });
-	if ((await wrapped(request(), next))?.status !== 200) throw new Error('withMCPAuth did not admit');
-	const guarded = await median(() => wrapped(request(), next), 100_000);
+	if ((await wrapped(request(), next))?.status !== 200) throw new Error(`withMCPAuth refused ${pathname}`);
+	return median(() => wrapped(request(), next), 100_000);
+}
 
-	rows.push({
+const defaultToken = mint(RESOURCE);
+const distinct = [];
+for (const count of [0, 1, 20, 100]) {
+	const paths = Array.from({ length: count }, (_, i) => `/r${i}`);
+	const cfg = config(paths);
+	distinct.push({
 		'additional resources': count,
-		'validator, non-MCP route (ns)': Math.round(abstain),
-		'validator, default token (ns)': Math.round(accept),
-		'withMCPAuth, warm (ns)': Math.round(guarded),
+		'validator, non-MCP route': await timeAbstain(cfg, '/SomeTable/1'),
+		'validator, default token': await timeAccept(cfg, defaultToken, '/mcp'),
+		'withMCPAuth, warm': await timeGuarded(cfg, defaultToken, '/mcp'),
+		'withMCPAuth, warm, injected list': await timeGuarded(config(paths, undefined, false), defaultToken, '/mcp'),
 	});
 }
-console.table(rows);
+console.log('Each resource on its own first path segment (/r0, /r1, ...)');
+console.table(distinct);
+
+if (normalizeAdditionalResources) {
+	const shared = [];
+	for (const count of [1, 20, 100]) {
+		const paths = Array.from({ length: count }, (_, i) => `/apps/r${i}`);
+		const cfg = config(paths);
+		const last = `${ISSUER}${paths.at(-1)}`;
+		shared.push({
+			'resources under /apps': count,
+			'validator, /apps route no resource owns': await timeAbstain(cfg, '/apps/other/1'),
+			'validator, last resource token': await timeAccept(cfg, mint(last), `${paths.at(-1)}/x`),
+		});
+	}
+	console.log('Resources sharing one first path segment (/apps/r0, /apps/r1, ...)');
+	console.table(shared);
+
+	const allowlists = [];
+	for (const size of [2, 100, 1000]) {
+		const clientIds = [...Array.from({ length: size - 1 }, (_, i) => `client-${i}`), 'native-app'];
+		const cfg = config(['/app'], clientIds);
+		const token = mint(`${ISSUER}/app`);
+		allowlists.push({
+			'clientIds (token client last)': size,
+			'validator, additional resource token': await timeAccept(cfg, token, '/app/x'),
+			'withMCPAuth, warm': await timeGuarded(cfg, token, '/app/x', `${ISSUER}/app`),
+		});
+	}
+	console.log('One additional resource with a growing client allowlist');
+	console.table(allowlists);
+}

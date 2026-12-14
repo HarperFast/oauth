@@ -465,17 +465,41 @@ loads the new config.
 ### Performance
 
 A resource is looked up by URI in a map. The path that owns a request is found by a scan while there are
-eight path owners or fewer, and through an index on the first path segment above that, so the cost stays
-flat as resources are added. Nanoseconds per call, median of 7 runs on an Apple M4 with Node 22.20, three
-rounds alternated with v2.12.0 (which has no additional resources, so its count makes no difference):
+eight path owners or fewer, and above that through an index on the first path segment, followed by a scan
+of the resources that share it. Three costs grow with the config:
 
-| Additional resources | Validator, non-MCP route | Validator, default-resource token | `withMCPAuth`, warm token memo |
-| -------------------- | ------------------------ | --------------------------------- | ------------------------------ |
-| v2.12.0              | 26–33                    | 246–290                           | 1298–1376                      |
-| 0                    | 26–27                    | 257–274                           | 1338–1384                      |
-| 1                    | 40–41                    | 293–301                           | 1345–1396                      |
-| 20                   | 50–56                    | 287–292                           | 1344–1403                      |
-| 100                  | 49–55                    | 288–295                           | 1357–1416                      |
+- Resources that share a first path segment (`/apps/a`, `/apps/b`, ...) are scanned one by one on any
+  request under that segment, about 12 ns each. Resources on distinct first segments add little: going
+  from 1 to 100 of them adds at most about 50 ns a request in the first table below.
+- An additional resource checks a token's client against its `clientIds` list on every request, about
+  1.5 ns per entry ahead of the client.
+- A list handed to `withMCPAuth` by a custom `getConfig` and not frozen is compared entry by entry on every
+  request, about 5 ns each, so that an in-place edit applies. The plugin's own config is normalized into a
+  frozen list and compared by identity.
+
+Nanoseconds per call on an Apple M4 with Node 22.20. Each figure is the median of four rounds, each round
+the median of 7 runs. v2.12.0 shows the range over its three usable rounds and the four list sizes, since it
+ignores additional resources; a fourth v2.12.0 round ran during a load spike and is left out.
+
+| Additional resources (own first segments) | Validator, non-MCP route | Validator, default-resource token | `withMCPAuth`, warm token memo | `withMCPAuth`, warm, list not frozen |
+| ----------------------------------------- | ------------------------ | --------------------------------- | ------------------------------ | ------------------------------------ |
+| v2.12.0                                   | 27–36                    | 260–268                           | 1382–1426                      | n/a                                  |
+| 0                                         | 30                       | 284                               | 1442                           | 1480                                 |
+| 1                                         | 43                       | 290                               | 1488                           | 1499                                 |
+| 20                                        | 53                       | 294                               | 1495                           | 1588                                 |
+| 100                                       | 55                       | 297                               | 1541                           | 1995                                 |
+
+| Resources under `/apps` | Validator, `/apps` route no resource owns | Validator, token for the last resource |
+| ----------------------- | ----------------------------------------- | -------------------------------------- |
+| 1                       | 55                                        | 306                                    |
+| 20                      | 310                                       | 631                                    |
+| 100                     | 1283                                      | 1573                                   |
+
+| `clientIds` entries (token's client last) | Validator, additional-resource token | `withMCPAuth`, warm token memo |
+| ----------------------------------------- | ------------------------------------ | ------------------------------ |
+| 2                                         | 297                                  | 1491                           |
+| 100                                       | 355                                  | 1553                           |
+| 1000                                      | 1823                                 | 3036                           |
 
 To reproduce, run `npm run build && node --import ./test/helpers/harper-mock.mjs benchmarks/protected-resources.mjs`.
 Set `BENCH_ROOT` to another built checkout to time that build instead.

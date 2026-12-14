@@ -243,6 +243,39 @@ describe('resource lookups', () => {
 		assert.equal(resourceOwningPath(resourcePathTable(live), '/app'), undefined);
 	});
 
+	it('rebuilds for a list that is not frozen when it is edited in place, and only then', () => {
+		const B = `${ISSUER}/b`;
+		const list = [
+			{ resource: APP, clientIds: ['native-app'] },
+			{ resource: B, clientIds: ['native-app'] },
+		];
+		const live = { enabled: true, issuer: ISSUER, additionalResources: list };
+		const table = resourcePathTable(live);
+		assert.equal(resourcePathTable(live), table, 'unchanged: the cached table');
+		list.splice(0, 1);
+		assert.equal(findProtectedResource(APP, undefined, live), undefined, 'a removed entry');
+		assert.equal(resourceOwningPath(resourcePathTable(live), '/app'), undefined);
+		list.push({ resource: APP, clientIds: ['native-app'] });
+		assert.equal(findProtectedResource(APP, undefined, live)?.resource, APP, 'an added entry');
+		list[0].resource = `${ISSUER}/c`;
+		assert.equal(findProtectedResource(B, undefined, live), undefined, 'a resource edited in place');
+		assert.equal(resourceOwningPath(resourcePathTable(live), '/c')?.target.resource, `${ISSUER}/c`);
+		list[1] = { resource: APP, clientIds: ['other'] };
+		assert.equal(grantResourceAdmitsClient(APP, 'native-app', undefined, live), false, 'an entry replaced in place');
+		assert.equal(grantResourceAdmitsClient(APP, 'other', undefined, live), true);
+		list.pop();
+		assert.equal(findProtectedResource(APP, undefined, live), undefined, 'the last entry removed');
+	});
+
+	it('compares the entries of a frozen list that holds entries which are not frozen', () => {
+		const entry = { resource: APP, clientIds: ['native-app'] };
+		const live = { enabled: true, issuer: ISSUER, additionalResources: Object.freeze([entry]) };
+		assert.equal(findProtectedResource(APP, undefined, live)?.resource, APP);
+		entry.resource = `${ISSUER}/c`;
+		assert.equal(findProtectedResource(APP, undefined, live), undefined);
+		assert.equal(findProtectedResource(`${ISSUER}/c`, undefined, live)?.resource, `${ISSUER}/c`);
+	});
+
 	it('applies an allowlist edited in place without a rebuild', () => {
 		const live = normalized([{ resource: APP, clientIds: ['native-app'] }]);
 		const before = findProtectedResource(APP, undefined, live);

@@ -72,16 +72,28 @@ interface CachedResourceTable {
 	resource: unknown;
 	issuer: unknown;
 	additional: unknown;
+	/** Each entry and its resource, flattened, for a list that may be edited in place. */
+	editable: unknown[] | undefined;
 	table: ResourceTable;
 }
 
 const resourceTables = new WeakMap<MCPConfig, CachedResourceTable>();
 
+function unchangedInPlace(editable: unknown[], list: unknown): boolean {
+	if (!Array.isArray(list) || list.length * 2 !== editable.length) return false;
+	for (let i = 0; i < list.length; i++) {
+		if (list[i] !== editable[2 * i] || list[i]?.resource !== editable[2 * i + 1]) return false;
+	}
+	return true;
+}
+
 /**
  * Every configured resource with the path it owns, additional resources first. Cached per config
  * object and rebuilt when `mcp.resource`, `mcp.issuer` or the `mcp.additionalResources` list is
- * replaced. The default resource is resolved without a request, so with neither `mcp.issuer` nor
- * `mcp.resource` its URI is a placeholder origin: it is left out of `byResource`, and only its path counts.
+ * replaced. A list frozen with its entries, as normalization leaves it, is compared by identity; any
+ * other list, such as one a `getConfig` hands `withMCPAuth`, entry by entry, so an in-place edit applies.
+ * The default resource is resolved without a request, so with neither `mcp.issuer` nor `mcp.resource`
+ * its URI is a placeholder origin: it is left out of `byResource`, and only its path counts.
  */
 export function resourcePathTable(mcpConfig: MCPConfig): ResourceTable {
 	const cached = resourceTables.get(mcpConfig);
@@ -89,7 +101,8 @@ export function resourcePathTable(mcpConfig: MCPConfig): ResourceTable {
 		cached &&
 		cached.resource === mcpConfig.resource &&
 		cached.issuer === mcpConfig.issuer &&
-		cached.additional === mcpConfig.additionalResources
+		cached.additional === mcpConfig.additionalResources &&
+		(cached.editable === undefined || unchangedInPlace(cached.editable, cached.additional))
 	) {
 		return cached.table;
 	}
@@ -135,10 +148,12 @@ export function resourcePathTable(mcpConfig: MCPConfig): ResourceTable {
 		}
 	}
 	const table: ResourceTable = { entries, byResource, pathOwners, byFirstSegment, ownsEveryPath };
+	const frozen = !Array.isArray(list) || (Object.isFrozen(list) && list.every((entry) => Object.isFrozen(entry)));
 	resourceTables.set(mcpConfig, {
 		resource: mcpConfig.resource,
 		issuer: mcpConfig.issuer,
-		additional: mcpConfig.additionalResources,
+		additional: list,
+		editable: frozen ? undefined : (list as unknown[]).flatMap((entry: any) => [entry, entry?.resource]),
 		table,
 	});
 	return table;

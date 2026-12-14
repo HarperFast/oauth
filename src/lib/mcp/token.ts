@@ -678,6 +678,8 @@ async function mintTokenPair(
 		hookType?: 'access' | 'client_credentials';
 		/** Token-endpoint authentication method bound to the refresh family. */
 		clientAuthMethod?: ClientAuthMethod;
+		/** The live config, re-checked after the signing key loads and before anything is signed or saved. */
+		liveConfig?: ConfigSource;
 	},
 	hookManager?: HookManager,
 	logger?: Logger
@@ -687,6 +689,9 @@ async function mintTokenPair(
 	const refreshTtl = coerceTtl(mcpConfig.refreshTokenTtl, DEFAULT_REFRESH_TOKEN_TTL);
 
 	const key = await new MCPKeyStore(logger).getSigningKey(mcpConfig);
+	if (grant.liveConfig && !liveGrantAdmits(grant.resource, grant.clientId, request, grant.liveConfig)) {
+		return errorResponse(400, 'invalid_grant', RESOURCE_NOT_PERMITTED);
+	}
 	const { token: accessToken, jti } = signAccessToken(
 		{
 			issuer,
@@ -845,6 +850,7 @@ async function handleAuthorizationCodeGrant(
 			clientId: client.client_id,
 			issueRefresh: shouldIssueRefresh(client, record.scope, mcpConfig),
 			clientAuthMethod,
+			liveConfig: getConfig,
 		},
 		hookManager,
 		logger

@@ -639,6 +639,36 @@ describe('withMCPAuth — resource option (additional protected resources)', () 
 		assert.equal(calls[0].request.mcp.aud, RESOURCE);
 	});
 
+	it('applies an injected resource list edited in place', async () => {
+		const live = appConfig();
+		const wrapped = withMCPAuth(spyHandler().handler, opts({ getConfig: () => live, resource: APP }));
+		const send = () => wrapped(req(`Bearer ${appToken()}`, { pathname: '/app/x' }), NEXT);
+		assert.equal((await send()).status, 200);
+		live.additionalResources.splice(0, 1);
+		const res = await send();
+		assert.equal(res.status, 401);
+		assert.equal(res.headers['WWW-Authenticate'], 'Bearer');
+	});
+
+	it('reads the resource option once, so changing it after wrapping changes nothing', async () => {
+		const options = appOpts();
+		const wrapped = withMCPAuth(spyHandler().handler, options);
+		const status = async (token) => (await wrapped(req(`Bearer ${token}`, { pathname: '/tools/x' }), NEXT)).status;
+		assert.equal(await status(appToken()), 200);
+		assert.equal(await status(mint()), 401);
+		options.resource = undefined;
+		assert.equal(await status(mint()), 401, 'a cleared binding does not fall back to the default resource');
+		delete options.resource;
+		assert.equal(await status(mint()), 401);
+		assert.equal(await status(appToken()), 200);
+
+		const unset = opts({ getConfig: () => appConfig(), resource: undefined });
+		const unsetRoute = withMCPAuth(spyHandler().handler, unset);
+		unset.resource = APP;
+		const res = await unsetRoute(req(`Bearer ${appToken()}`, { pathname: '/tools/x' }), NEXT);
+		assert.equal(res.status, 401);
+	});
+
 	it("serves a listed client's token for the guarded resource", async () => {
 		const { handler, calls } = spyHandler();
 		const res = await withMCPAuth(handler, appOpts())(req(`Bearer ${appToken()}`, { pathname: '/app/x' }), NEXT);

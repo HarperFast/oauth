@@ -1,4 +1,3 @@
-/** ${VAR} placeholders in the plugin config, set, empty and unset, under a real Harper with the packed plugin. */
 import { suite, test, before, after } from 'node:test';
 import { strictEqual } from 'node:assert/strict';
 import { join, dirname } from 'node:path';

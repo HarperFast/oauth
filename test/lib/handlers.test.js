@@ -3090,7 +3090,6 @@ describe('OAuth Handlers', () => {
 		});
 
 		it('re-reads the live MCP config after the upstream exchange and onLogin, before minting a code', async () => {
-			// No mapped user takes the roleless (quarantine) branch; a mapped one the regular branch.
 			for (const hookData of [{}, { user: 'internal-user-id-42' }]) {
 				let live = MCP_CONFIG;
 				mockHookManager.callOnLogin = createMockFn(async () => {
